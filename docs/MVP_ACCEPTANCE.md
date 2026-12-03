@@ -204,7 +204,11 @@ main的五张PNG均已下载并实际查看，内容仅合成，无cookie/密码
 
 ## #72 独立安装恢复真实交付（未整叶验收）
 
-产品计数仍为3/16、P0 3/4。单命令、独立恢复与诊断已经执行，分支保护尚未启用，不能据此关闭#72或进入P1。
+产品计数为 3/16，P0 进度为 3/4。当前结案条件见 [#72 本地验收](https://github.com/douyixuan/didadi/issues/72)，以准确 `main` 版本的本地快测、真实 E2E、恢复报告和维护者签核为准。
+
+### 历史运行和恢复证据（2026-11-15 至 16）
+
+当时已执行单命令安装、独立恢复和诊断。以下记录对应当时的准确版本与运行环境。
 
 - 测试head：`44b3c67981527610223759f4445f7aff137e2143`，PR106。
 - 准确head Fast：[43722451148](https://github.com/douyixuan/didadi/actions/runs/43722451148)。真实CI：[43722451156](https://github.com/douyixuan/didadi/actions/runs/43722451156)，结果成功。
@@ -225,7 +229,7 @@ main的五张PNG均已下载并实际查看，内容仅合成，无cookie/密码
 
 报告passed描述本runner，accepted固定false，物理iOS/IME和生产备份均未验收。原始Cookie、数据库、日志和归档不进入artifact allowlist。允许交付的PNG均为合成数据，并由执行者实际查看。
 
-此处保留代码恢复证据；纯文档豁免另外验证，不把其绿色状态称为真实E2E。main规则只读结果为protected=false/enforcement=off。拟要求p0-offline-gate与p0-real-e2e-gate（实际App ID15368），strict=true、管理员也受约束，禁止强推/删除。没有应用设置；需适用确认、写权限和应用前完整只读复核。不新增审批人数、推送成员、凭据或费用。
+此处保留代码恢复证据；纯文档豁免另外验证，不把其绿色状态称为真实E2E。当时的 main 规则只读结果为 `protected=false`、`enforcement=off`。历史 CI 门禁提案记录在 #108 和 #109。
 
 准确head公开报告（artifact `14165665583`，不是整叶接受记录）：
 

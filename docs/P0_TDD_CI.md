@@ -1,22 +1,30 @@
-# P0 TDD 与 CI 验收契约（#85）
+# P0 TDD 与验收契约（#85）
 
-> 历史核验基线（2026-11-04）：`main` `53ec637ae39134b04df613571be9bc116a255a5a`；P0 [#85](https://github.com/douyixuan/didadi/issues/85) 当前 **1/4**（[#69](https://github.com/douyixuan/didadi/issues/69) 已验收、[#70](https://github.com/douyixuan/didadi/issues/70)–[#72](https://github.com/douyixuan/didadi/issues/72) 未验收）。以下定义的是测试与交付规则，不是对尚未实现的功能作成功声明。
+## #72 本地验收（2026-12-03）
 
-## 现有能力与缺口
+[#72 的当前验收合同](https://github.com/douyixuan/didadi/issues/72) 定义执行命令、必需证据和签核规则。先在真实隔离测试机上，以当前 `main` 的准确 SHA 执行[干净安装和独立恢复](LOCAL_WORKSPACE.md#single-command-p0-acceptance-72)及本地回归。合并候选的 head 与 base 均需绑定实测记录。维护者核对准确 SHA、七阶段报告和脱敏证据并签核。GitHub Actions 结果作为补充诊断。
+
+进度台账的下一步是让 `scripts/check_roadmap.py` 校验 #72 的本地报告及本 Issue 的签核记录。报告的 SHA、阶段和结果核对通过后，才可记录为已验收。#69–#71 使用各自已归档的验收证据。
+
+## 历史基线（2026-11-04）
+
+> 历史核验基线（2026-11-04）：`main` `53ec637ae39134b04df613571be9bc116a255a5a`；P0 [#85](https://github.com/douyixuan/didadi/issues/85) 当前 **1/4**（[#69](https://github.com/douyixuan/didadi/issues/69) 已验收、[#70](https://github.com/douyixuan/didadi/issues/70)–[#72](https://github.com/douyixuan/didadi/issues/72) 未验收）。本段及旧 CI 门禁记录对应当时的交付状态。
+
+### 当时的能力与缺口
 
 - [`test.yml`](../.github/workflows/test.yml)：自动在 push/PR 执行隔离的 Python 临时 Git/注入 Matrix 测试、真实登录 HTTP mock、React/Vitest 选定测试，以及浏览器 runner **语法**检查；过去缺少前端 production build 和全源码语法门禁。本规划 PR 补上两者，仍不把离线 mock 说成 E2E。
 - [`real-matrix.yml`](../.github/workflows/real-matrix.yml)：已经有 Docker Compose 下真实 Synapse/PostgreSQL、Gateway、Document API、Git 和 Playwright/Chromium 测试，且 [#69 对应真实 CI](https://github.com/douyixuan/didadi/actions/runs/41587178841) 通过。但之前自动触发**只支持历史 PR #90**；本规划 PR 将真实 `matrix-smoke` 运行推广到可信同仓库的相关代码 PR，以及 `main` 上相关代码 push。手动触发仍要求明确审批引用，fork PR 不自动启动真实集成环境。
 - 已有脚本：`scripts/real_login_smoke.py`、`client/scripts/real_login_browser.mjs`、`scripts/room_types_smoke.py`、`client/scripts/documents-smoke.mjs`、`client/scripts/move-smoke.mjs`、`scripts/concurrent_merge_smoke.py`；**这些脚本已有不等于 #70–#72 的全部验收覆盖**。不要继续为 #69 重复建登录系统。
-- GitHub branch protection API 对当前连接返回 403，**无法证明所需检查已被设置为合并阻断规则**。CI 运行与 GitHub 强制拒绝合并是两个不同事实。规则生效前，执行者须人工/自动核实精确 PR head 和合并后 `main` 全部实际检查通过。
+- GitHub branch protection API 对当前连接返回 403，**无法证明所需检查已被设置为合并阻断规则**。CI 运行与 GitHub 强制拒绝合并是两个不同事实。当时由执行者核实精确 PR head 和合并后 `main` 的实际检查结果。
 
 ## 每个子 Issue 的 Red → Green → Refactor → Evidence
 
 1. **Red（先写失败的行为契约）**：在真实功能改动前，为本 Issue 至少增加一个新的、可复现、指向真实需求的失败测试；附上失败的具体断言、命令和 commit/日志。失败应来自**缺少产品行为**，不是 Docker 没启动、凭据错误或环境超时。先复用已有测试/脚本，避免同名重复。
 2. **Green**：以最小生产代码让新测试及既有回归测试通过。不得用 skip、放松断言、mock 掉被验收的路径或把真账号替换成假状态来伪造通过。
 3. **Refactor**：不扩大信任边界、不放宽 Matrix 授权或 Git CAS、不重构无关架构。补足负例（越权、重复、断线、版本冲突）、幂等和恢复，并保持测试绿。
-4. **Evidence（合入门槛）**：PR 附 Red→Green 证据、测试命令、精确 head SHA、快速 CI 与真实集成 CI URL；合入后另附 `main` SHA、main CI 与真实集成证据。**只有在 main 已交付并逐条通过本 Issue 的现实验收标准时，才能在父 Issue #85 勾选 1 片树叶。**
+4. **Evidence（合入门槛）**。PR 附 Red→Green 证据、测试命令、精确 head SHA 及对应 Issue 所要求的实测结果。合入后绑定准确 `main` SHA。主线交付并通过全部行为验收后，在 #85 勾选该项。
 
-## P0 测试矩阵（未打勾的测试均视为待实现）
+## P0 测试矩阵
 
 | Issue / 测试 ID | 首先写的 Red 行为测试 | Green 和实际验收必须证明 | 推荐层级 / 位置 |
 | --- | --- | --- | --- |
@@ -29,32 +37,14 @@
 | **#71 DOC-02** | 两用户同基线编辑/离线草稿不能无提示覆盖 | 非重叠变更安全合并、重叠冲突提示并保留两份草稿，重启后仍可恢复/导出 | concurrency/Git unit + 故障注入 + 真实双浏览器 |
 | **#71 DOC-03** | 新文档正文不应出现在 Matrix 事件中 | 浏览器直接 API 保存，Git 有提交；Matrix 仅含路径、blob/commit、作者等元数据回执，正文不存在 | `real_login_smoke.py` + Git/MX 事件审计 |
 | **#71 DOC-04** | 未授权者不能写另一房间文档，重试不能重复提交 | 403/409/路径穿越拒绝，固定操作 ID 不产生重复 Git effect；浏览器下载导出内容字节一致 | API 负例 + client download + real E2E |
-| **#72 RELEASE-01** | 全新 checkout 不允许依赖开发者原有 `.local`、私有 token 或已启动服务 | 按 `LOCAL_WORKSPACE.md` 在干净 CI 工作区 Compose 启动、2 位非管理员账号、真实浏览器执行 #70/#71，失败则诊断 | 独立 clean-install/Compose/Playwright |
+| **#72 RELEASE-01** | 全新 checkout 不允许依赖开发者原有 `.local`、私有 token 或已启动服务 | 按 `LOCAL_WORKSPACE.md` 在隔离测试机的干净 checkout 用 Compose 启动、2 位非管理员账号、真实浏览器执行 #70/#71，失败则诊断 | 独立 clean-install/Compose/Playwright |
 | **#72 RELEASE-02** | 后端/Synapse/存储重启后会话和文档不能丢失 | 保留卷重启，对照 Matrix 身份、权限、任务/Git 版本与浏览器刷新；恢复从独立备份需另有真实记录 | 真实 Docker lifecycle + backup/restore 检查 |
-| **#72 RELEASE-03** | E2E 失败不能只留下绿色离线 CI，不能上传明文凭据 | PR head / main 两侧真实集成状态、失败截图、日志、独立 Git SHA、无密码 token 的可下载证据 | GitHub Actions status + allowlisted artifacts |
+| **#72 RELEASE-03** | 缺报告、错 SHA 或缺失阶段时应拒绝验收 | 本地回归和真实流程均通过，记录准确 SHA、退出码、阶段报告、脱敏 Git/浏览器证据及维护者签核 | 本地报告与进度台账 |
 
-### 历史 CI 三道门（当前规则见末节）
+## 执行与证据
 
-1. **Fast / 每次 PR、push**：`Test / git-docs-spike`（隔离 Python tests、注入 HTTP、compileall）；`Test / react-client`（受网络守卫的 Vitest、脚本语法、实际 Vite production build）。任何失败阻止本次验收；**这些不是现实 E2E**。
-2. **Real / 可信同仓库代码 PR + 相关 main push**：`Real Matrix integration / matrix-smoke`，使用 GitHub ephemeral Docker Compose + 真 Synapse/PG + 浏览器 + Git。针对 fork PR 不自动跑敏感的实集成工作流；需经信任/授权后在维护者分支执行。触发路径为 client/src/scripts/tests/deploy/compose/运行依赖与 workflow 变更；非功能文档变动不触发。**#70/#71 的真实测试新增后必须加入此 job 并实际运行**；目前只覆盖已有 #69 端到端和旧兼容 smoke。
-3. **Release / P0 关闭前**：由 #72 提供一次独立干净安装、服务/卷恢复、双浏览器 #70/#71 全场景的真实验收，并在准确 `main` SHA 上记录 CI、截图、Git commit 和缺口。用户侧真实设备/物理 IME 仍需标注未覆盖，不得把 Playwright 等同物理设备。
+ddd 从 #85 首个未通过的子任务开始，按 [#72](https://github.com/douyixuan/didadi/issues/72) 复验已有安装和恢复实现。沙箱或 Docker 不可用时，记录准确环境错误。出现产品回归时按上述行为测试流程修复。
 
-### 门禁与运行安全
+真实 E2E 使用本地隔离 Compose、loopback 和临时非管理员账号。可共享报告与截图使用合成数据。Cookie、令牌、私有日志、数据库和备份留在测试机。记录 Chromium 的实际观察与物理设备、IME 的待验范围。
 
-- GitHub required status checks 推荐设置为稳定 `Test / git-docs-spike` 和 `Test / react-client`。**Real Matrix 的 job 目前按路径触发，不能未经调整就把它全局设为 required check，否则纯文档 PR 可能因为未生成该检查而被卡住**。先验证 branch protection 配置；如果需要全局强制，在 #72 中添加在每个 PR 上都会产生状态的独立 gate/聚合 job（代码 PR 必须等真实 E2E，文档 PR 明确注明豁免原因），然后再设置 required check。当前连接无法读取/写入保护策略，不能宣称已强制。
-- 真实 E2E 仅可使用临时非管理员 Matrix 测试账号、GitHub ephemeral Compose、loopback；测试工具不能持有生产凭据。记录的截图、Git proof 不含 cookie/密码/令牌；失败时仅按 allowlist 上传测试截图和提交证据，绝不上传 `.local` 数据库、授权文件或测试密码。
-- 敏感代码变化需复核审查线程和拒绝路径；不得绕过 PR review、使用模拟结果冒充真实验收；PR #41 / Issue #18 为另一所有者，Issue #12 继续暂停。不要为了过 CI 降低测试标准。
-- 不用 `% code coverage` 替代行为验收；覆盖率工具可后续增加，但此 Milestone 的唯一完成证据是每个 Issue 的真实行为与权限/恢复负例，以及准确代码版本的 CI。
-
-### ddd 每日执行
-
-每日从 #85 第一个未通过的子任务读取需求，当前为 **#72**。#69–#71 已有完整主线验收，不重复实现。先记录可复现 Red，最小修复到 Green，再核验 offline + real + main。测试 ID 对应原 PR/Issue，完整验收后才勾叶，不为计划本身增加叶子。
-
-
-## #72 clean-room 与门禁候选
-
-单命令入口为 `python3 -m scripts.p072_clean_room --allow-real-matrix --approval-reference approved-isolated-P0-test`。它仅支持独立干净 checkout 和本机 Unix Docker context。本机当前任务不运行真实服务，真实执行使用 GitHub 临时 runner。失败的公开报告只保留阶段、命令名称、退出码和耗时，私有原始日志不上传。
-
-CI 为所有 PR/main push 生成稳定状态。白名单内纯 Markdown/PNG 文档变更明确标记 docs-only exemption，不创建账号或服务，不声称真实验收。任何代码、工作流、测试、需求元数据或代码改名为文档的变更必须跑既有 matrix-smoke 与独立 clean-room-release。代码 PR 处于 draft、来自 fork 或缺少手动许可时，真实门禁不放行。离线两个 job 始终执行，`p0-offline-gate` 必须同时观察到成功。
-
-拟配置的 main 必需状态是 `p0-offline-gate` 与 `p0-real-e2e-gate`，strict 为 true。尚未修改保护设置。2026-11-15 对 main `8f9923b6` 的只读结果仍为 protected=false、enforcement=off。必须先取得安全配置的适用确认和管理员权限，再核实当前完整设置后应用最小规则。不得凭 CI 绿色假定强制规则已生效，不得覆盖未知的其他保护策略。#72、P0 退出和 P1 启动仍不成立。
+历史 [#92](https://github.com/douyixuan/didadi/pull/92) 和 [#94](https://github.com/douyixuan/didadi/pull/94) 提供 CI 基线。必需状态的原计划和验证切片见 [#108](https://github.com/douyixuan/didadi/issues/108) 和 [#109](https://github.com/douyixuan/didadi/issues/109) 的历史记录。
