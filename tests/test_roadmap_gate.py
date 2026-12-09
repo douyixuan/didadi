@@ -213,5 +213,98 @@ class StableProductGateTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'roles'):validate(root)
 
 
+class P072GateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = root = Path(__file__).resolve().parents[1]
+        self.original = original = Path.read_text
+        self.config = json.loads(original(root / 'roadmap/_checks.json'))
+        self.evidence = original(root / 'docs/MVP_ACCEPTANCE.md')
+        self.roadmap = original(root / 'ROADMAP.md').replace('- [ ] [安装流程自验]', '- [x] [安装流程自验]')
+        self.report = {
+            'schema': 1, 'version': SHA, 'environment': 'ephemeral-loopback-real',
+            'passed': True, 'accepted': False,
+            'stages': [{'name': name, 'exit_code': 0} for name in (
+                'preflight', 'clean-start-and-real-users', 'retained-volume-restart',
+                'real-http-and-two-browser-documents', 'independent-four-volume-and-host-restore',
+                'reject-state-reuse-without-side-effects', 'owned-resource-cleanup',
+            )],
+        }
+        self.report['stages'][-2]['expected_rejection_exit'] = 1
+        self.proof = {
+            'kind': 'actual-user-flow', 'scope': 'synthetic test fixture only',
+            'version': SHA, 'main': SHA, 'tree': 'b'*40, 'report': 'docs/p072-fixture-report.json',
+            'record': 'https://github.com/douyixuan/didadi/issues/72#issuecomment-123',
+            'executor': 'runner', 'reviewer': 'maintainer',
+            'evidence': 'docs/MVP_ACCEPTANCE.md#synthetic-p072-fixture',
+        }
+
+    def verify_fixture(self, change_report=lambda _: None, change_proof=lambda _: None, mode=None):
+        import hashlib
+        from copy import deepcopy
+        from unittest.mock import patch
+        report, proof, config = deepcopy(self.report), dict(self.proof), deepcopy(self.config)
+        change_report(report)
+        raw = json.dumps(report).encode()
+        proof['report_sha256'] = hashlib.sha256(raw).hexdigest()
+        change_proof(proof)
+        config['accepted']['72'] = proof
+        path = self.root / self.proof['report']
+        replaces = {
+            self.root / 'ROADMAP.md': self.roadmap,
+            self.root / 'roadmap/_checks.json': json.dumps(config),
+            self.root / 'docs/MVP_ACCEPTANCE.md': self.evidence + '\n## Synthetic P072 fixture\n\n' + ''.join(
+                f'| {k} | {chr(96)}{v}{chr(96)} |\n' for k, v in proof.items()
+                if k not in ('kind', 'scope', 'evidence') and (mode != 'no binding' or k != 'reviewer')
+            ),
+        }
+        exists, read_bytes, resolve = Path.is_file, Path.read_bytes, Path.resolve
+        with (
+            patch.object(Path, 'read_text', lambda p, *a, **k: replaces[p] if p in replaces else self.original(p, *a, **k)),
+            patch.object(Path, 'is_file', lambda p: mode != 'missing' if p == path else exists(p)),
+            patch.object(Path, 'read_bytes', lambda p: raw if p == path else read_bytes(p)),
+            patch.object(Path, 'resolve', lambda p, *a, **k: Path(self.tmp.name)/'outside.json'
+                         if p == path and mode == 'escape' else resolve(p, *a, **k)),
+        ):
+            return validate(self.root)
+
+    def test_p072_valid_fixture_does_not_change_actual_roadmap(self):
+        self.assertEqual(self.verify_fixture(), (16, 4))
+        self.assertEqual(validate(self.root), (16, 3))
+
+    def test_p072_rejects_invalid_report_sha_and_stages(self):
+        changes = {
+            'schema is bool': lambda r: r.update(schema=True),
+            'wrong SHA': lambda r: r.update(version='c'*40),
+            'mock environment': lambda r: r.update(environment='mock'),
+            'failed': lambda r: r.update(passed=False),
+            'self-accepted': lambda r: r.update(accepted=True),
+            'missing stage': lambda r: r['stages'].pop(),
+            'duplicate stage': lambda r: r['stages'][-1].update(name=r['stages'][0]['name']),
+            'cleanup failed': lambda r: r['stages'][-1].update(exit_code=1),
+            'bool exit code': lambda r: r['stages'][0].update(exit_code=False),
+        }
+        for case, change in changes.items():
+            with self.subTest(case=case), self.assertRaisesRegex(ValueError, '#72'):
+                self.verify_fixture(change_report=change)
+
+    def test_p072_rejects_invalid_path_digest_and_signoff(self):
+        changes = {
+            'absolute': lambda p: p.update(report='/tmp/outside.json'),
+            'traversal': lambda p: p.update(report='docs/../report.json'),
+            'digest': lambda p: p.update(report_sha256='1'*64),
+            'no reviewer': lambda p: p.pop('reviewer'),
+            'same reviewer': lambda p: p.update(reviewer=' RUNNER '),
+            'wrong issue': lambda p: p.update(record=p['record'].replace('/72#', '/71#')),
+        }
+        for case, change in changes.items():
+            with self.subTest(case=case), self.assertRaisesRegex(ValueError, '#72'):
+                self.verify_fixture(change_proof=change)
+        for mode in ('missing', 'escape', 'no binding'):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, '#72'):
+                self.verify_fixture(mode=mode)
+
+
 if __name__ == '__main__':
     unittest.main()

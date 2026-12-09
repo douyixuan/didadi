@@ -255,3 +255,15 @@ main的五张PNG均已下载并实际查看，内容仅合成，无cookie/密码
 证据分支首个纯Markdown/PNG head `c64cda7af20fdbf532141f7263432b0e17769836` 已实际验证：[Fast 43723991536](https://github.com/douyixuan/didadi/actions/runs/43723991536)成功，[豁免工作流43723991384](https://github.com/douyixuan/didadi/actions/runs/43723991384)中matrix-smoke与clean-room-release均skipped，聚合输出EXEMPT documentation only，不是实际E2E。后续本PR加入输入隔离代码，因此必须重新执行两条真实作业，不能沿用这个豁免。
 
 静态复核与纯虚构环境负例证明初版命令继承COMPOSE_FILE/COMPOSE_PROFILES，且没有固定Compose文件。补强固定仓库compose.yaml、--env-file /dev/null、明确本地context及子进程环境白名单。没有在任何真实服务/生产数据上复现或运行。新clean-room作业故意设置指向虚构不存在路径的COMPOSE_FILE和额外profile，要求入口忽略外部覆盖仍完成整个流程。该代码补强的准确CI另行记录，不能拿旧干净环境的成功代替。
+
+## #72 本地证据台账约定（尚未验收）
+
+取得真实七阶段报告与维护者独立签核后，才可追加验收记录并勾选 #72。
+在 roadmap/_checks.json 的 accepted["72"] 记录 kind: actual-user-flow、
+实际 scope、evidence（本文件实际验收小节锚点）。小节的数据行逐项绑定
+version（测试 SHA）、main（交付 SHA）、tree（测试树 SHA）、report
+（仓库相对路径，仅脱敏 JSON）、report_sha256、record（#72 签核评论）、
+executor 与 reviewer（不同身份）。表中值用反引号包裹。签核者核实
+测试树与交付树是否一致；离线校验只验证记录绑定和报告结构，不证明
+线上评论作者或实测真实性。报告保留运行器生成的 accepted: false，
+不能用测试夹具或报告自身代替签核。

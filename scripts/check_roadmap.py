@@ -230,6 +230,58 @@ def scoped_evidence(root, reference):
     return text[start.start():end]
 
 
+P072_STAGES = frozenset({
+    'preflight',
+    'clean-start-and-real-users',
+    'retained-volume-restart',
+    'real-http-and-two-browser-documents',
+    'independent-four-volume-and-host-restore',
+    'reject-state-reuse-without-side-effects',
+    'owned-resource-cleanup',
+})
+
+
+def validate_p072(root, proof):
+    """Check retained evidence; an offline check cannot establish its provenance."""
+    keys = ('version', 'main', 'tree', 'report', 'report_sha256', 'record', 'executor', 'reviewer')
+    if any(not isinstance(proof.get(key), str) or not proof[key].strip() for key in keys):
+        raise ValueError('#72 needs exact tested evidence and independent maintainer sign-off')
+    if any(not SHA.fullmatch(proof[key]) for key in ('version', 'main', 'tree')):
+        raise ValueError('#72 requires exact tested SHA, main SHA and tree')
+    if not re.fullmatch(r'[0-9a-f]{64}', proof['report_sha256']):
+        raise ValueError('#72 requires the retained report digest')
+    if proof['executor'].strip().casefold() == proof['reviewer'].strip().casefold():
+        raise ValueError('#72 sign-off must be independent of execution')
+    if not re.fullmatch(r'https://github\.com/douyixuan/didadi/issues/72#issuecomment-\d+', proof['record']):
+        raise ValueError('#72 sign-off must be recorded on issue #72')
+    reference = Path(proof['report'])
+    if reference.is_absolute() or '..' in reference.parts or reference.suffix != '.json':
+        raise ValueError('#72 report must be a repository-relative JSON path')
+    path = (root / reference).resolve()
+    if not path.is_relative_to(root.resolve()) or not path.is_file():
+        raise ValueError('#72 report must be retained inside the repository')
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != proof['report_sha256']:
+        raise ValueError('#72 report does not match its retained digest')
+    report = json.loads(raw)
+    if (not isinstance(report, dict) or type(report.get('schema')) is not int or report['schema'] != 1
+            or report.get('environment') != 'ephemeral-loopback-real' or report.get('passed') is not True
+            or report.get('accepted') is not False or report.get('version') != proof['version']):
+        raise ValueError('#72 needs a passing real clean-room report for the exact tested SHA')
+    stages = report.get('stages')
+    if (not isinstance(stages, list) or len(stages) != len(P072_STAGES)
+            or any(not isinstance(stage, dict) or not isinstance(stage.get('name'), str)
+                   or type(stage.get('exit_code')) is not int or stage['exit_code'] != 0
+                   for stage in stages)
+            or {stage['name'] for stage in stages} != P072_STAGES):
+        raise ValueError('#72 requires all seven distinct successful outer stages')
+    local_link(root, root / 'baseline', proof.get('evidence'))
+    section = scoped_evidence(root, proof['evidence'])
+    bindings = re.findall(r'^\| (' + '|'.join(keys) + r') \| \x60([^\x60]+)\x60 \|$', section, re.M)
+    if len(bindings) != len(keys) or dict(bindings) != {key: proof[key] for key in keys}:
+        raise ValueError('#72 evidence must bind the exact report, versions and independent sign-off')
+
+
 def validate_stable(root, config, require=None):
     if 'features' in config:
         raise ValueError('Stable products use accepted records; legacy feature metadata must remain archived')
@@ -261,10 +313,13 @@ def validate_stable(root, config, require=None):
         if not checked:
             continue
         proof = config.get('accepted', {}).get(str(number))
-        if number not in {69, 70, 71} or not proof:
+        if number not in {69, 70, 71, 72} or not isinstance(proof, dict):
             raise ValueError('No verified stable product acceptance for this checked issue')
         if proof.get('kind') != 'actual-user-flow' or not proof.get('scope'):
             raise ValueError('Real user-flow acceptance and bounded scope required')
+        if number == 72:
+            validate_p072(root, proof)
+            continue
         for key in ('version', 'main'):
             if not SHA.fullmatch(proof.get(key, '')):
                 raise ValueError('Exact tested and delivered versions required')
