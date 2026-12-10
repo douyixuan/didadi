@@ -80,7 +80,7 @@ jobs:
     # code PRs and matching main pushes. Fork PRs never run this integration job.
     # Manual dispatch still requires explicit approval and a reference.
     if: ${{ needs.change-scope.outputs.docs_only != 'true' && ((github.event_name == 'workflow_dispatch' && inputs.allow_real_matrix == true && inputs.approval_reference != '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -257,7 +257,7 @@ jobs:
   clean-room-release:
     needs: [change-scope]
     if: ${{ needs.change-scope.outputs.docs_only != 'true' && ((github.event_name == 'workflow_dispatch' && inputs.allow_real_matrix == true && inputs.approval_reference != '') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == false) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
