@@ -1,0 +1,166 @@
+import type {
+  Agent,
+  DocumentProposal,
+  DocumentRevision,
+  DocumentSnapshot,
+  DocumentSummary,
+  Grant,
+  Message,
+  RealtimeEvent,
+  Room,
+  Task,
+  User,
+  Workspace,
+} from '@didadi/protocol';
+
+const TOKEN_KEY = 'didadi_session_token';
+
+export function getStoredToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setStoredToken(token: string | null): void {
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+async function req<T>(path: string, options: { method?: string; body?: unknown; token?: string | null } = {}): Promise<T> {
+  const token = options.token !== undefined ? options.token : getStoredToken();
+  const res = await fetch(path, {
+    method: options.method ?? 'GET',
+    headers: {
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(options.body !== undefined ? { 'content-type': 'application/json' } : {}),
+    },
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      typeof data.code === 'string' ? data.code : 'HTTP_ERROR',
+      typeof data.message === 'string' ? data.message : `Request failed (${res.status})`,
+    );
+  }
+  return data as T;
+}
+
+export const api = {
+  register: (email: string, displayName: string, password: string) =>
+    req<{ user: User; token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email, displayName, password },
+      token: null,
+    }),
+
+  login: (email: string, password: string) =>
+    req<{ user: User; token: string }>('/api/v1/auth/login', {
+      method: 'POST',
+      body: { email, password },
+      token: null,
+    }),
+
+  logout: () => req<{ ok: true }>('/api/v1/auth/logout', { method: 'POST', body: {} }),
+  me: () => req<{ user: User }>('/api/v1/auth/me'),
+
+  listWorkspaces: () => req<{ workspaces: Workspace[] }>('/api/v1/workspaces'),
+  createWorkspace: (name: string, slug: string) =>
+    req<{ workspace: Workspace; defaultRoom: Room }>('/api/v1/workspaces', {
+      method: 'POST',
+      body: { name, slug },
+    }),
+
+  listRooms: (wsId: string) => req<{ rooms: Room[] }>(`/api/v1/workspaces/${wsId}/rooms`),
+  createRoom: (wsId: string, name: string) =>
+    req<{ room: Room }>(`/api/v1/workspaces/${wsId}/rooms`, {
+      method: 'POST',
+      body: { name, kind: 'channel' },
+    }),
+
+  listMessages: (wsId: string, roomId: string) =>
+    req<{ messages: Message[] }>(`/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`),
+  sendMessage: (wsId: string, roomId: string, body: string, mentions: string[] = []) =>
+    req<{ message: Message; createdTasks: Task[] }>(`/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`, {
+      method: 'POST',
+      body: { body, mentions },
+    }),
+
+  listDocuments: (wsId: string) => req<{ documents: DocumentSummary[] }>(`/api/v1/workspaces/${wsId}/documents`),
+  createDocument: (wsId: string, path: string, content: string, roomId?: string) =>
+    req<{ document: DocumentSnapshot }>(`/api/v1/workspaces/${wsId}/documents`, {
+      method: 'POST',
+      body: { path, content, roomId: roomId ?? null, operationId: crypto.randomUUID() },
+    }),
+  readDocument: (wsId: string, docId: string, commit?: string) =>
+    req<{ document: DocumentSnapshot }>(
+      `/api/v1/workspaces/${wsId}/documents/${docId}${commit ? `?commit=${encodeURIComponent(commit)}` : ''}`,
+    ),
+  saveDocument: (wsId: string, docId: string, content: string, baseBlob: string | null, roomId?: string) =>
+    req<{ document: DocumentSnapshot & { merged: boolean } }>(`/api/v1/workspaces/${wsId}/documents/${docId}`, {
+      method: 'PUT',
+      body: { content, baseBlob, roomId: roomId ?? null, operationId: crypto.randomUUID() },
+    }),
+  documentHistory: (wsId: string, docId: string) =>
+    req<{ revisions: DocumentRevision[] }>(`/api/v1/workspaces/${wsId}/documents/${docId}/history`),
+
+  listProposals: (wsId: string, docId?: string) =>
+    req<{ proposals: DocumentProposal[] }>(
+      `/api/v1/workspaces/${wsId}/proposals${docId ? `?documentId=${encodeURIComponent(docId)}` : ''}`,
+    ),
+  acceptProposal: (wsId: string, proposalId: string) =>
+    req<{ proposal: DocumentProposal; document: DocumentSnapshot }>(
+      `/api/v1/workspaces/${wsId}/proposals/${proposalId}/accept`,
+      { method: 'POST', body: {} },
+    ),
+  rejectProposal: (wsId: string, proposalId: string) =>
+    req<{ proposal: DocumentProposal }>(`/api/v1/workspaces/${wsId}/proposals/${proposalId}/reject`, {
+      method: 'POST',
+      body: {},
+    }),
+
+  listAgents: (wsId: string) => req<{ agents: Agent[] }>(`/api/v1/workspaces/${wsId}/agents`),
+  registerAgent: (wsId: string, name: string, description: string, capabilities: string[]) =>
+    req<{ agent: Agent; token: string }>(`/api/v1/workspaces/${wsId}/agents`, {
+      method: 'POST',
+      body: { name, description, capabilities },
+    }),
+
+  listGrants: (wsId: string) => req<{ grants: Grant[] }>(`/api/v1/workspaces/${wsId}/grants`),
+  listTasks: (wsId: string) => req<{ tasks: Task[] }>(`/api/v1/workspaces/${wsId}/tasks`),
+  cancelTask: (wsId: string, taskId: string) =>
+    req<{ task: Task }>(`/api/v1/workspaces/${wsId}/tasks/${taskId}/cancel`, {
+      method: 'POST',
+      body: {},
+    }),
+};
+
+export function connectRealtime(
+  workspaceId: string,
+  onEvent: (event: RealtimeEvent) => void,
+): () => void {
+  const token = getStoredToken();
+  if (!token) return () => {};
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = new WebSocket(
+    `${proto}//${location.host}/ws?workspaceId=${encodeURIComponent(workspaceId)}&token=${encodeURIComponent(token)}`,
+  );
+  ws.onmessage = (ev) => {
+    try {
+      const parsed = JSON.parse(String(ev.data)) as RealtimeEvent;
+      onEvent(parsed);
+    } catch {
+      // ignore malformed frames
+    }
+  };
+  return () => ws.close();
+}

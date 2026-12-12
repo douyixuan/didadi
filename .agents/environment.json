@@ -1,3 +1,3 @@
 {
-  "install": "([ -x .venv-delivery/bin/python ] || python3 -m venv .venv-delivery) && .venv-delivery/bin/python -m pip install --no-input -r requirements-runtime.txt && npm ci --prefix client --ignore-scripts --no-audit --no-fund && npm --prefix client run build"
+  "install": "pnpm install"
 }

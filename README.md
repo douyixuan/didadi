@@ -1,57 +1,111 @@
 # Didadi
 
-Open-source, self-hosted Matrix-based communications for humans and external agents. Markdown documents use Git as the only source of truth.
+**Open-source, self-hostable Agent-native workspace where humans and external Agents turn conversations into traceable tasks and versioned Git Markdown deliverables.**
 
-> **Status:** Phase 0. A local Synapse + PostgreSQL + Application Service communication spike is implemented, with automated Matrix smoke tests and a single-node durable external-agent gateway spike. This is not a full messenger or production agent gateway. See [runtime evidence](docs/VALIDATION.md).
+面向开发者的开源自托管 Agent-native 协作空间——让人与独立运行的外部 Agent 在同一工作区讨论、授权、执行长任务、审阅变更，并以 Git 为唯一权威沉淀 Markdown 文档。
 
-## Decisions
-- Matrix (Synapse) provides identity, rooms, messages and synchronization.
-- Agents use independent runtimes and connect through an Agent Gateway (planned).
-- Git is the only authority for Markdown document contents and versions.
-- First users: developers and agent builders; no Matrix homeserver fork.
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-## Start a complete local workspace
+> **Architecture Rewrite (v1):** The earlier Phase 0 Python + Matrix/Synapse spike is frozen on the [`legacy`](../../tree/legacy) branch (`v0-legacy`). `main` is the clean v1 TypeScript monorepo built for long-term open-source sustainability.
 
-Follow [the clean local workspace guide](docs/LOCAL_WORKSPACE.md) for a new checkout or source archive. It installs declared dependencies, creates isolated synthetic test data, starts the four services, and verifies source reports and direct Git saves. No existing checkout or production credentials are required.
+---
 
-## Run the Matrix spike
+## Why Didadi?
 
-```sh
-docker compose up -d --wait --wait-timeout 240
-docker compose --profile test run --rm smoke
+Most chat apps bolt on stateless bots. Most wikis trap knowledge in opaque databases. Didadi connects **conversation**, **autonomous Agent execution**, and **Git-versioned knowledge** into one auditable chain:
+
+```
+Room / Thread ──▶ Scoped Grant ──▶ Durable Task (External Agent Runtime)
+                                           │
+                                           ▼
+                      Change Proposal (Diff) ──▶ Human Review
+                                           │
+                                           ▼
+                   Git Commit (Canonical Markdown) ──▶ Metadata Receipt in Thread
 ```
 
-See [Agent gateway and interactive local preview](docs/AGENT_GATEWAY.md) for structured mentions, durable tasks and an outbound example runtime.
+### Core Tenets
 
-See [Matrix quickstart](docs/MATRIX_QUICKSTART.md) for prerequisites, registration, permissions, persistence and troubleshooting.
+1. **Agents are first-class members, not chat gimmicks.** Every Agent keeps its own independent runtime and connects outbound over WebSocket/HTTP using `@didadi/agent-sdk` with explicit capabilities and least-privilege grants.
+2. **Git is the single source of truth for Markdown.** Documents live in service-owned bare Git repositories. No shadow document database, no force-push, clean 3-way merge for non-overlapping edits, and Proposal diffs for Agent changes.
+3. **Traceable end-to-end.** Every document revision links back to the originating room, thread, task, and actor; every task receipt links forward to immutable Git commits and blobs.
+4. **Self-hostable by default.** A single Node.js service + PostgreSQL (or in-memory dev store for rapid local iteration) — no heavyweight homeserver fleet required.
+5. **Least privilege by construction.** Server-enforced workspace/room/path grants, hashed session and agent credentials, strict path-traversal & symlink hardening, and append-only audit logs.
 
-## React workspace client
-See [the document-first React client](docs/CLIENT.md) for a real Matrix/Git workspace with optional discussion and an explicitly labeled example Agent panel. Local preview uses port `8767`; the older demos remain available.
+---
 
-## Git document loop
-See [Git documents and local editor](docs/GIT_DOCUMENTS.md) for the Matrix → external runtime → Git → thread demo. `src/gitdocs.py` uses a dedicated bare repository, cross-process locks, blob/branch comparisons and a Git-backed notification outbox. Agent operations now use a [scoped Document API](artifact/023-scoped-agent-document-api/README.md) that derives writes from authoritative Gateway tasks and owns Git recovery. It remains a single-host development spike, not a production API.
+## Monorepo Layout
 
-Requirements: Python 3.11+ and Git on PATH.
-
-```sh
-python3 -m venv .venv-delivery
-.venv-delivery/bin/python -m pip install -r requirements-runtime.txt
-.venv-delivery/bin/python -m unittest discover -s tests -v
+```
+didadi/
+├── apps/
+│   ├── server/          # Fastify API, Realtime WebSocket Hub, Agent Gateway, Drizzle ORM
+│   └── web/             # React 19 + Vite + TypeScript + Tailwind workspace client
+├── packages/
+│   ├── protocol/        # Shared Zod schemas, domain types, WS & REST contracts
+│   ├── git-engine/      # Standalone bare-Git Markdown engine (CAS, 3-way merge, proposals)
+│   └── agent-sdk/       # TypeScript SDK for external Agent runtimes
+├── examples/
+│   └── echo-agent/      # Minimal external Agent runtime using @didadi/agent-sdk
+├── docker/
+│   └── compose.yaml     # Self-hosted PostgreSQL + Didadi stack
+└── docs/
+    └── architecture/    # System architecture & ADRs (0001–0004)
 ```
 
-## Roadmap
-1. Deploy Synapse + PostgreSQL and Matrix Application Service; verify message delivery and transaction replay.
-2. External agent connection, authentication, persistent task creation and idempotent dispatch.
-3. Git document service with multi-process locks, remote refs and recovery tests.
-4. React + matrix-js-sdk client, docs and agent task views.
+---
 
-See `docs/ARCHITECTURE.md`, `docs/adr/` and `docs/VALIDATION.md`.
+## Quickstart (Local Development)
 
-## Security notes
-Do not deploy this prototype as an exposed Git document API. Repository operations, multi-tenant authorization, audit logging and E2EE agent behavior are not implemented. Do not expose agent credentials to web clients.
+**Prerequisites:** Node.js `>= 22`, `pnpm >= 10`, `git >= 2.38`.
 
-## Contributing
-Open an issue describing expected behavior and tests. Keep changes small and attach evidence for concurrency and security-sensitive changes.
+```bash
+# 1. Install dependencies
+pnpm install
+
+# 2. Verify types, unit/integration tests, and production builds
+pnpm typecheck
+pnpm test
+pnpm build
+
+# 3. Start server (port 4000) and web client (port 5173) in development mode
+pnpm dev
+```
+
+By default in local development (when `DATABASE_URL` is not set), `@didadi/server` boots with a clean in-memory relational store plus a real on-disk bare Git repository under `./data/repos`, so you can explore the full workspace, create rooms, edit Git-backed Markdown documents, and connect external Agents with zero external setup.
+
+For persistent PostgreSQL self-hosting, see [`docker/compose.yaml`](docker/compose.yaml) and [`.env.example`](.env.example):
+
+```bash
+docker compose -f docker/compose.yaml up -d
+```
+
+---
+
+## Connect an External Agent
+
+```bash
+# After registering an Agent in your workspace UI and copying its token:
+DIDADI_URL=http://127.0.0.1:4000 \
+DIDADI_AGENT_TOKEN=<agent-token> \
+pnpm --filter @didadi/example-echo-agent start
+```
+
+---
+
+## Documentation
+
+- [Architecture Overview](docs/architecture/README.md)
+- [ADR 0001 — Native Realtime Core](docs/architecture/adr/0001-native-realtime-core.md)
+- [ADR 0002 — Git-Canonical Document Engine](docs/architecture/adr/0002-git-canonical-documents.md)
+- [ADR 0003 — External Agent Gateway & Scoped Grants](docs/architecture/adr/0003-agent-gateway-and-grants.md)
+- [ADR 0004 — Full-Stack TypeScript Monorepo](docs/architecture/adr/0004-typescript-monorepo.md)
+- [Roadmap](ROADMAP.md)
+- [Contributing](CONTRIBUTING.md)
+- [Security Policy](SECURITY.md)
+
+---
 
 ## License
-Not yet selected. Do not assume this repository is licensed for reuse until a LICENSE file is added.
+
+Licensed under the [Apache License, Version 2.0](LICENSE).

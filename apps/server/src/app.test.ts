@@ -1,0 +1,227 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { DidadiAgentClient, DidadiAgentError } from '@didadi/agent-sdk';
+import { createServer } from './app.js';
+
+describe('Didadi v1 end-to-end vertical slice', () => {
+  let dataDir: string;
+  let baseUrl: string;
+  let closeServer: () => Promise<void>;
+
+  beforeEach(async () => {
+    dataDir = await mkdtemp(join(tmpdir(), 'didadi-server-e2e-'));
+    const { app } = await createServer({
+      port: 0,
+      host: '127.0.0.1',
+      nodeEnv: 'test',
+      dataDir,
+      corsOrigin: '*',
+    });
+    const address = await app.listen({ port: 0, host: '127.0.0.1' });
+    baseUrl = address;
+    closeServer = () => app.close();
+  });
+
+  afterEach(async () => {
+    await closeServer();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  async function api<T>(path: string, options: { method?: string; token?: string; body?: unknown } = {}): Promise<{ status: number; data: T }> {
+    const res = await fetch(`${baseUrl}${path}`, {
+      method: options.method ?? 'GET',
+      headers: {
+        ...(options.token ? { authorization: `Bearer ${options.token}` } : {}),
+        ...(options.body !== undefined ? { 'content-type': 'application/json' } : {}),
+      },
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+    const data = (await res.json()) as T;
+    return { status: res.status, data };
+  }
+
+  it('runs two humans + external Agent SDK + Git document + proposal review + grant revocation', async () => {
+    // 1. Register Alice & Bob
+    const aliceRes = await api<{ user: { id: string }; token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'alice@example.com', displayName: 'Alice', password: 'password123' },
+    });
+    expect(aliceRes.status).toBe(201);
+    const aliceToken = aliceRes.data.token;
+
+    const bobRes = await api<{ user: { id: string }; token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'bob@example.com', displayName: 'Bob', password: 'password123' },
+    });
+    expect(bobRes.status).toBe(201);
+    const bobToken = bobRes.data.token;
+
+    // 2. Create workspace and invite Bob
+    const wsRes = await api<{ workspace: { id: string }; defaultRoom: { id: string } }>('/api/v1/workspaces', {
+      method: 'POST',
+      token: aliceToken,
+      body: { name: 'Core Team', slug: 'core-team' },
+    });
+    expect(wsRes.status).toBe(201);
+    const workspaceId = wsRes.data.workspace.id;
+    const roomId = wsRes.data.defaultRoom.id;
+
+    // Bob cannot access workspace before being added
+    const deniedBob = await api(`/api/v1/workspaces/${workspaceId}/rooms`, { token: bobToken });
+    expect(deniedBob.status).toBe(403);
+
+    const addBob = await api(`/api/v1/workspaces/${workspaceId}/members`, {
+      method: 'POST',
+      token: aliceToken,
+      body: { email: 'bob@example.com', role: 'member' },
+    });
+    expect(addBob.status).toBe(201);
+
+    // 3. Alice creates a Git-backed Markdown document
+    const createDoc = await api<{ document: { id: string; headBlob: string; path: string } }>(
+      `/api/v1/workspaces/${workspaceId}/documents`,
+      {
+        method: 'POST',
+        token: aliceToken,
+        body: {
+          path: 'docs/architecture.md',
+          content: '# Architecture\n\nSection 1\n\nSection 2\n',
+          roomId,
+          operationId: 'op-create-1',
+        },
+      },
+    );
+    expect(createDoc.status).toBe(201);
+    const docId = createDoc.data.document.id;
+    const baseBlob = createDoc.data.document.headBlob;
+
+    // 4. Register an external Agent and issue scoped grants
+    const regAgent = await api<{ agent: { id: string }; token: string }>(
+      `/api/v1/workspaces/${workspaceId}/agents`,
+      {
+        method: 'POST',
+        token: aliceToken,
+        body: {
+          name: 'DocReviewer',
+          description: 'Reviews and refines architecture docs',
+          capabilities: ['markdown.propose', 'room.reply'],
+        },
+      },
+    );
+    expect(regAgent.status).toBe(201);
+    const agentId = regAgent.data.agent.id;
+    const agentSdk = new DidadiAgentClient({ baseUrl, token: regAgent.data.token });
+
+    // Agent cannot read document before grant
+    await expect(agentSdk.readDocument(docId)).rejects.toThrow(DidadiAgentError);
+
+    const docGrant = await api<{ grant: { id: string } }>(
+      `/api/v1/workspaces/${workspaceId}/grants`,
+      {
+        method: 'POST',
+        token: aliceToken,
+        body: {
+          agentId,
+          scope: 'document',
+          resource: 'docs/',
+          actions: ['read', 'propose'],
+        },
+      },
+    );
+    expect(docGrant.status).toBe(201);
+
+    const roomGrant = await api<{ grant: { id: string } }>(
+      `/api/v1/workspaces/${workspaceId}/grants`,
+      {
+        method: 'POST',
+        token: aliceToken,
+        body: {
+          agentId,
+          scope: 'room',
+          resource: roomId,
+          actions: ['read', 'reply'],
+        },
+      },
+    );
+    expect(roomGrant.status).toBe(201);
+
+    // 5. Bob mentions the Agent in the room -> durable task created
+    const msgRes = await api<{ message: { id: string }; createdTasks: Array<{ id: string }> }>(
+      `/api/v1/workspaces/${workspaceId}/rooms/${roomId}/messages`,
+      {
+        method: 'POST',
+        token: bobToken,
+        body: {
+          body: '@DocReviewer please polish Section 2 in docs/architecture.md',
+          mentions: [agentId],
+        },
+      },
+    );
+    expect(msgRes.status).toBe(201);
+    expect(msgRes.data.createdTasks).toHaveLength(1);
+
+    // 6. External Agent claims task, reports progress, reads doc, submits proposal, completes task
+    await agentSdk.heartbeat();
+    const claimed = await agentSdk.claimTask();
+    expect(claimed).not.toBeNull();
+
+    await agentSdk.reportProgress(claimed!.task.id, {
+      leaseToken: claimed!.leaseToken,
+      message: 'Reading architecture.md',
+      percent: 40,
+    });
+
+    const snap = await agentSdk.readDocument(docId);
+    expect(snap.headBlob).toBe(baseBlob);
+
+    const proposal = await agentSdk.submitProposal({
+      documentId: docId,
+      baseBlob: snap.headBlob,
+      proposedContent: '# Architecture\n\nSection 1\n\nSection 2 (Refined by DocReviewer)\n',
+      summary: 'Clarify Section 2 wording',
+      taskId: claimed!.task.id,
+    });
+    expect(proposal.status).toBe('open');
+    expect(proposal.diff).toContain('+Section 2 (Refined by DocReviewer)');
+
+    const completed = await agentSdk.completeTask(claimed!.task.id, {
+      leaseToken: claimed!.leaseToken,
+      replyBody: 'Submitted proposal to refine Section 2.',
+      outcome: { summary: 'Proposal ready for review', proposalId: proposal.id, documentId: docId },
+    });
+    expect(completed.status).toBe('completed');
+
+    // 7. Alice revokes document grant -> Agent can no longer read
+    const revokeRes = await api(`/api/v1/workspaces/${workspaceId}/grants/${docGrant.data.grant.id}`, {
+      method: 'DELETE',
+      token: aliceToken,
+    });
+    expect(revokeRes.status).toBe(200);
+    await expect(agentSdk.readDocument(docId)).rejects.toThrow(DidadiAgentError);
+
+    // 8. Alice accepts the proposal -> committed to Git + audit log recorded
+    const acceptRes = await api<{ proposal: { status: string; mergedCommit: string }; document: { content: string } }>(
+      `/api/v1/workspaces/${workspaceId}/proposals/${proposal.id}/accept`,
+      { method: 'POST', token: aliceToken },
+    );
+    expect(acceptRes.status).toBe(200);
+    expect(acceptRes.data.proposal.status).toBe('accepted');
+    expect(acceptRes.data.proposal.mergedCommit).toMatch(/^[0-9a-f]{40}$/);
+    expect(acceptRes.data.document.content).toContain('Section 2 (Refined by DocReviewer)');
+
+    // 9. Audit log contains the complete traceable chain
+    const auditRes = await api<{ events: Array<{ action: string }> }>(
+      `/api/v1/workspaces/${workspaceId}/audit`,
+      { token: aliceToken },
+    );
+    const actions = auditRes.data.events.map((e) => e.action);
+    expect(actions).toContain('agent.register');
+    expect(actions).toContain('grant.issue');
+    expect(actions).toContain('task.create');
+    expect(actions).toContain('proposal.create');
+    expect(actions).toContain('proposal.accept');
+    expect(actions).toContain('grant.revoke');
+  });
+});

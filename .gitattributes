@@ -1,2 +1,5 @@
-# Upstream regression inputs retain exact bytes, including Markdown hard breaks.
-client/test-corpus/real/** -text -whitespace
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.webp binary
+*.ico binary

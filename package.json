@@ -1,0 +1,22 @@
+{
+  "name": "didadi",
+  "version": "1.0.0-alpha.1",
+  "private": true,
+  "description": "Open-source, self-hostable Agent-native workspace where humans and external Agents turn conversations into traceable tasks and versioned Git Markdown deliverables.",
+  "license": "Apache-2.0",
+  "packageManager": "pnpm@12.21.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @didadi/server --filter @didadi/web dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "clean": "pnpm -r clean"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "@didadi/example-echo-agent",
+  "version": "1.0.0-alpha.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/index.js",
+    "test": "node -e \"console.log('example-echo-agent: no unit tests')\"",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@didadi/agent-sdk": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "typescript": "^5.8.2"
+  }
+}

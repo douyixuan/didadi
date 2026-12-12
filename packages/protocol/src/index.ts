@@ -1,0 +1,356 @@
+import { z } from 'zod';
+
+// --- Primitives ---
+
+export const MemberKindSchema = z.enum(['human', 'agent']);
+export type MemberKind = z.infer<typeof MemberKindSchema>;
+
+export const WorkspaceRoleSchema = z.enum(['owner', 'admin', 'member', 'guest']);
+export type WorkspaceRole = z.infer<typeof WorkspaceRoleSchema>;
+
+export const RoomKindSchema = z.enum(['channel', 'group', 'dm']);
+export type RoomKind = z.infer<typeof RoomKindSchema>;
+
+export const GrantScopeSchema = z.enum(['room', 'document', 'repository']);
+export type GrantScope = z.infer<typeof GrantScopeSchema>;
+
+export const GrantActionSchema = z.enum(['read', 'propose', 'write', 'reply']);
+export type GrantAction = z.infer<typeof GrantActionSchema>;
+
+export const TaskStatusSchema = z.enum([
+  'queued',
+  'running',
+  'completed',
+  'failed',
+  'cancelled',
+]);
+export type TaskStatus = z.infer<typeof TaskStatusSchema>;
+
+export const ProposalStatusSchema = z.enum(['open', 'accepted', 'rejected']);
+export type ProposalStatus = z.infer<typeof ProposalStatusSchema>;
+
+// --- Auth & Users ---
+
+export const RegisterInputSchema = z.object({
+  email: z.string().email().max(254),
+  displayName: z.string().trim().min(1).max(80),
+  password: z.string().min(8).max(128),
+});
+export type RegisterInput = z.infer<typeof RegisterInputSchema>;
+
+export const LoginInputSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(1),
+});
+export type LoginInput = z.infer<typeof LoginInputSchema>;
+
+export const UserSchema = z.object({
+  id: z.string().uuid(),
+  email: z.string().email(),
+  displayName: z.string(),
+  createdAt: z.string().datetime(),
+});
+export type User = z.infer<typeof UserSchema>;
+
+// --- Workspaces & Members ---
+
+export const CreateWorkspaceInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  slug: z
+    .string()
+    .trim()
+    .min(2)
+    .max(48)
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'slug must be lowercase alphanumeric with hyphens'),
+});
+export type CreateWorkspaceInput = z.infer<typeof CreateWorkspaceInputSchema>;
+
+export const WorkspaceSchema = z.object({
+  id: z.string().uuid(),
+  name: z.string(),
+  slug: z.string(),
+  createdAt: z.string().datetime(),
+});
+export type Workspace = z.infer<typeof WorkspaceSchema>;
+
+export const WorkspaceMemberSchema = z.object({
+  id: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  kind: MemberKindSchema,
+  userId: z.string().uuid().nullable(),
+  agentId: z.string().uuid().nullable(),
+  displayName: z.string(),
+  role: WorkspaceRoleSchema,
+  capabilities: z.array(z.string()),
+  online: z.boolean(),
+  joinedAt: z.string().datetime(),
+});
+export type WorkspaceMember = z.infer<typeof WorkspaceMemberSchema>;
+
+// --- Rooms & Messages ---
+
+export const CreateRoomInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  kind: RoomKindSchema.default('channel'),
+  topic: z.string().max(300).optional(),
+});
+export type CreateRoomInput = z.infer<typeof CreateRoomInputSchema>;
+
+export const RoomSchema = z.object({
+  id: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  name: z.string(),
+  kind: RoomKindSchema,
+  topic: z.string().nullable(),
+  createdAt: z.string().datetime(),
+});
+export type Room = z.infer<typeof RoomSchema>;
+
+export const MessageMetadataSchema = z.object({
+  documentReceipt: z
+    .object({
+      documentId: z.string().uuid(),
+      path: z.string(),
+      commitSha: z.string().length(40),
+      blobSha: z.string().length(40),
+    })
+    .optional(),
+  taskId: z.string().uuid().optional(),
+  proposalId: z.string().uuid().optional(),
+});
+export type MessageMetadata = z.infer<typeof MessageMetadataSchema>;
+
+export const SendMessageInputSchema = z.object({
+  body: z.string().min(1).max(16000),
+  threadRootId: z.string().uuid().nullable().optional(),
+  mentions: z.array(z.string().uuid()).default([]),
+  idempotencyKey: z.string().min(1).max(128).optional(),
+});
+export type SendMessageInput = z.infer<typeof SendMessageInputSchema>;
+
+export const MessageSchema = z.object({
+  id: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  roomId: z.string().uuid(),
+  threadRootId: z.string().uuid().nullable(),
+  senderKind: MemberKindSchema,
+  senderId: z.string().uuid(),
+  senderName: z.string(),
+  body: z.string(),
+  mentions: z.array(z.string().uuid()),
+  metadata: MessageMetadataSchema.nullable(),
+  createdAt: z.string().datetime(),
+});
+export type Message = z.infer<typeof MessageSchema>;
+
+// --- Documents & Proposals ---
+
+export const CreateDocumentInputSchema = z.object({
+  path: z.string().min(1).max(240),
+  content: z.string().max(262144).default(''),
+  roomId: z.string().uuid().nullable().optional(),
+  sourceMessageId: z.string().uuid().nullable().optional(),
+  operationId: z.string().min(1).max(128),
+});
+export type CreateDocumentInput = z.infer<typeof CreateDocumentInputSchema>;
+
+export const SaveDocumentInputSchema = z.object({
+  content: z.string().max(262144),
+  baseBlob: z.string().length(40).nullable(),
+  operationId: z.string().min(1).max(128),
+  roomId: z.string().uuid().nullable().optional(),
+  message: z.string().max(200).optional(),
+});
+export type SaveDocumentInput = z.infer<typeof SaveDocumentInputSchema>;
+
+export const MoveDocumentInputSchema = z.object({
+  newPath: z.string().min(1).max(240),
+  baseBlob: z.string().length(40),
+  operationId: z.string().min(1).max(128),
+});
+export type MoveDocumentInput = z.infer<typeof MoveDocumentInputSchema>;
+
+export const DocumentSummarySchema = z.object({
+  id: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  roomId: z.string().uuid().nullable(),
+  path: z.string(),
+  headCommit: z.string().length(40),
+  headBlob: z.string().length(40),
+  sourceMessageId: z.string().uuid().nullable(),
+  updatedAt: z.string().datetime(),
+});
+export type DocumentSummary = z.infer<typeof DocumentSummarySchema>;
+
+export const DocumentSnapshotSchema = DocumentSummarySchema.extend({
+  content: z.string(),
+});
+export type DocumentSnapshot = z.infer<typeof DocumentSnapshotSchema>;
+
+export const DocumentRevisionSchema = z.object({
+  commitSha: z.string().length(40),
+  blobSha: z.string().length(40),
+  path: z.string(),
+  authorName: z.string(),
+  subject: z.string(),
+  committedAt: z.string().datetime(),
+});
+export type DocumentRevision = z.infer<typeof DocumentRevisionSchema>;
+
+export const CreateProposalInputSchema = z.object({
+  documentId: z.string().uuid(),
+  baseBlob: z.string().length(40),
+  proposedContent: z.string().max(262144),
+  summary: z.string().trim().min(1).max(240),
+  taskId: z.string().uuid().nullable().optional(),
+});
+export type CreateProposalInput = z.infer<typeof CreateProposalInputSchema>;
+
+export const DocumentProposalSchema = z.object({
+  id: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  documentId: z.string().uuid(),
+  documentPath: z.string(),
+  authorKind: MemberKindSchema,
+  authorId: z.string().uuid(),
+  authorName: z.string(),
+  taskId: z.string().uuid().nullable(),
+  baseBlob: z.string().length(40),
+  proposedContent: z.string(),
+  diff: z.string(),
+  summary: z.string(),
+  status: ProposalStatusSchema,
+  reviewedBy: z.string().uuid().nullable(),
+  mergedCommit: z.string().length(40).nullable(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type DocumentProposal = z.infer<typeof DocumentProposalSchema>;
+
+// --- Agents, Grants & Tasks ---
+
+export const RegisterAgentInputSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  description: z.string().max(400).default(''),
+  capabilities: z.array(z.string().trim().min(1).max(64)).max(32).default([]),
+});
+export type RegisterAgentInput = z.infer<typeof RegisterAgentInputSchema>;
+
+export const AgentSchema = z.object({
+  id: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  name: z.string(),
+  description: z.string(),
+  capabilities: z.array(z.string()),
+  online: z.boolean(),
+  lastSeenAt: z.string().datetime().nullable(),
+  revokedAt: z.string().datetime().nullable(),
+  createdAt: z.string().datetime(),
+});
+export type Agent = z.infer<typeof AgentSchema>;
+
+export const CreateGrantInputSchema = z.object({
+  agentId: z.string().uuid(),
+  scope: GrantScopeSchema,
+  resource: z.string().trim().min(1).max(240),
+  actions: z.array(GrantActionSchema).min(1),
+  expiresAt: z.string().datetime().nullable().optional(),
+});
+export type CreateGrantInput = z.infer<typeof CreateGrantInputSchema>;
+
+export const GrantSchema = z.object({
+  id: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  agentId: z.string().uuid(),
+  scope: GrantScopeSchema,
+  resource: z.string(),
+  actions: z.array(GrantActionSchema),
+  issuedBy: z.string().uuid(),
+  expiresAt: z.string().datetime().nullable(),
+  revokedAt: z.string().datetime().nullable(),
+  createdAt: z.string().datetime(),
+});
+export type Grant = z.infer<typeof GrantSchema>;
+
+export const TaskOutcomeSchema = z.object({
+  summary: z.string().max(4000),
+  proposalId: z.string().uuid().optional(),
+  documentId: z.string().uuid().optional(),
+  commitSha: z.string().length(40).optional(),
+});
+export type TaskOutcome = z.infer<typeof TaskOutcomeSchema>;
+
+export const TaskSchema = z.object({
+  id: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  roomId: z.string().uuid(),
+  threadRootId: z.string().uuid().nullable(),
+  sourceMessageId: z.string().uuid(),
+  agentId: z.string().uuid(),
+  requestedBy: z.string().uuid(),
+  instruction: z.string(),
+  status: TaskStatusSchema,
+  attempts: z.number().int().nonnegative(),
+  maxAttempts: z.number().int().positive(),
+  progressMessage: z.string().nullable(),
+  progressPercent: z.number().int().min(0).max(100).nullable(),
+  outcome: TaskOutcomeSchema.nullable(),
+  lastError: z.string().nullable(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type Task = z.infer<typeof TaskSchema>;
+
+export const ClaimedTaskSchema = z.object({
+  task: TaskSchema,
+  leaseToken: z.string(),
+  leaseExpiresAt: z.string().datetime(),
+});
+export type ClaimedTask = z.infer<typeof ClaimedTaskSchema>;
+
+export const ReportTaskProgressInputSchema = z.object({
+  leaseToken: z.string().min(1),
+  message: z.string().trim().min(1).max(500),
+  percent: z.number().int().min(0).max(100).nullable().optional(),
+});
+export type ReportTaskProgressInput = z.infer<typeof ReportTaskProgressInputSchema>;
+
+export const CompleteTaskInputSchema = z.object({
+  leaseToken: z.string().min(1),
+  replyBody: z.string().min(1).max(16000),
+  outcome: TaskOutcomeSchema,
+});
+export type CompleteTaskInput = z.infer<typeof CompleteTaskInputSchema>;
+
+export const FailTaskInputSchema = z.object({
+  leaseToken: z.string().min(1),
+  reason: z.string().trim().min(1).max(500),
+  retryable: z.boolean().default(false),
+});
+export type FailTaskInput = z.infer<typeof FailTaskInputSchema>;
+
+// --- Audit Log ---
+
+export const AuditEventSchema = z.object({
+  id: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  actorKind: MemberKindSchema,
+  actorId: z.string().uuid(),
+  action: z.string(),
+  targetType: z.string(),
+  targetId: z.string(),
+  details: z.record(z.unknown()),
+  createdAt: z.string().datetime(),
+});
+export type AuditEvent = z.infer<typeof AuditEventSchema>;
+
+// --- Realtime WebSocket Events ---
+
+export const RealtimeEventSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('message.created'), workspaceId: z.string().uuid(), message: MessageSchema }),
+  z.object({ type: z.literal('document.updated'), workspaceId: z.string().uuid(), document: DocumentSummarySchema }),
+  z.object({ type: z.literal('proposal.updated'), workspaceId: z.string().uuid(), proposal: DocumentProposalSchema }),
+  z.object({ type: z.literal('task.updated'), workspaceId: z.string().uuid(), task: TaskSchema }),
+  z.object({ type: z.literal('agent.presence'), workspaceId: z.string().uuid(), agentId: z.string().uuid(), online: z.boolean() }),
+]);
+export type RealtimeEvent = z.infer<typeof RealtimeEventSchema>;
