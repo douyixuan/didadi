@@ -7,6 +7,7 @@ import {
   GitPullRequest,
   Hash,
   LogOut,
+  MessageSquare,
   Plus,
   Save,
   Send,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import type {
   Agent,
+  DocumentComment,
   DocumentProposal,
   DocumentRevision,
   DocumentSnapshot,
@@ -44,6 +46,9 @@ export function App() {
   const [draft, setDraft] = useState('');
   const [history, setHistory] = useState<DocumentRevision[]>([]);
   const [proposals, setProposals] = useState<DocumentProposal[]>([]);
+  const [comments, setComments] = useState<DocumentComment[]>([]);
+  const [newComment, setNewComment] = useState('');
+  const [commentLine, setCommentLine] = useState('');
   const [agents, setAgents] = useState<Agent[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [newMessage, setNewMessage] = useState('');
@@ -99,6 +104,14 @@ export function App() {
         setTasks((prev) => [ev.task, ...prev.filter((t) => t.id !== ev.task.id)]);
       } else if (ev.type === 'proposal.updated') {
         setProposals((prev) => [ev.proposal, ...prev.filter((p) => p.id !== ev.proposal.id)]);
+      } else if (ev.type === 'comment.created') {
+        setComments((prev) =>
+          prev.some((c) => c.id === ev.comment.id) ? prev : [...prev, ev.comment],
+        );
+      } else if (ev.type === 'comment.updated') {
+        setComments((prev) =>
+          prev.map((c) => (c.id === ev.comment.id ? ev.comment : c)),
+        );
       } else if (ev.type === 'agent.presence') {
         setAgents((prev) =>
           prev.map((a) => (a.id === ev.agentId ? { ...a, online: ev.online } : a)),
@@ -157,13 +170,28 @@ export function App() {
 
   async function handleOpenDocument(doc: DocumentSummary) {
     if (!activeWs) return;
-    const [{ document }, { revisions }] = await Promise.all([
+    const [{ document }, { revisions }, { comments: docComments }] = await Promise.all([
       api.readDocument(activeWs.id, doc.id),
       api.documentHistory(activeWs.id, doc.id),
+      api.listDocumentComments(activeWs.id, doc.id),
     ]);
     setActiveDoc(document);
     setDraft(document.content);
     setHistory(revisions);
+    setComments(docComments);
+  }
+
+  async function handleAddComment(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeWs || !activeDoc || !newComment.trim()) return;
+    const parsedLine = commentLine.trim() ? Number.parseInt(commentLine.trim(), 10) : undefined;
+    const lineStart = parsedLine && Number.isFinite(parsedLine) && parsedLine > 0 ? parsedLine : undefined;
+    await api.createDocumentComment(activeWs.id, activeDoc.id, newComment.trim(), {
+      lineStart,
+      lineEnd: lineStart,
+    });
+    setNewComment('');
+    setCommentLine('');
   }
 
   async function handleSaveDocument() {
@@ -497,6 +525,83 @@ export function App() {
                       ))}
                   </div>
                 )}
+                <div className="max-h-56 overflow-y-auto border-t border-slate-800 bg-slate-900/60 p-3">
+                  <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-300">
+                    <MessageSquare className="h-3.5 w-3.5 text-indigo-400" />
+                    Comments ({comments.filter((c) => c.documentId === activeDoc.id).length})
+                  </div>
+                  <div className="space-y-2 mb-2">
+                    {comments
+                      .filter((c) => c.documentId === activeDoc.id)
+                      .map((c) => (
+                        <div key={c.id} className="rounded-lg border border-slate-800 bg-slate-950/90 p-2.5 text-xs">
+                          <div className="flex items-center justify-between text-[11px] text-slate-400">
+                            <span className="font-medium text-slate-200">
+                              {c.authorName}
+                              {c.lineStart ? ` · L${c.lineStart}` : ''}
+                              {` · ${c.commitSha.slice(0, 7)}`}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={
+                                  c.status === 'resolved'
+                                    ? 'text-emerald-400'
+                                    : c.status === 'outdated'
+                                      ? 'text-amber-400'
+                                      : 'text-indigo-300'
+                                }
+                              >
+                                {c.status}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  api.updateDocumentComment(
+                                    activeWs.id,
+                                    activeDoc.id,
+                                    c.id,
+                                    c.status === 'resolved' ? 'open' : 'resolved',
+                                  )
+                                }
+                                className="text-slate-400 hover:text-white"
+                              >
+                                {c.status === 'resolved' ? 'Reopen' : 'Resolve'}
+                              </button>
+                            </div>
+                          </div>
+                          {c.quoteText && (
+                            <blockquote className="mt-1 border-l-2 border-slate-700 pl-2 font-mono text-[11px] text-slate-400">
+                              {c.quoteText}
+                            </blockquote>
+                          )}
+                          <p className="mt-1 text-slate-200">{c.body}</p>
+                        </div>
+                      ))}
+                  </div>
+                  <form onSubmit={handleAddComment} className="flex gap-1.5">
+                    <input
+                      type="number"
+                      min={1}
+                      placeholder="Line"
+                      value={commentLine}
+                      onChange={(e) => setCommentLine(e.target.value)}
+                      className="w-16 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Add a comment anchored to this Git commit..."
+                      value={newComment}
+                      onChange={(e) => setNewComment(e.target.value)}
+                      className="flex-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-md bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-700"
+                    >
+                      Comment
+                    </button>
+                  </form>
+                </div>
               </>
             ) : (
               <div className="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-slate-400">

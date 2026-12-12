@@ -4,6 +4,7 @@ import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { ZodError, type ZodTypeAny, z } from 'zod';
 import {
   CompleteTaskInputSchema,
+  CreateDocumentCommentInputSchema,
   CreateDocumentInputSchema,
   CreateGrantInputSchema,
   CreateProposalInputSchema,
@@ -17,6 +18,7 @@ import {
   ReportTaskProgressInputSchema,
   SaveDocumentInputSchema,
   SendMessageInputSchema,
+  UpdateDocumentCommentInputSchema,
   WorkspaceRoleSchema,
 } from '@didadi/protocol';
 import type { ServerConfig } from './config.js';
@@ -234,6 +236,53 @@ export async function createServer(config: ServerConfig): Promise<{
     },
   );
 
+  // --- Document Comments ---
+
+  app.get<{ Params: { workspaceId: string; documentId: string } }>(
+    '/api/v1/workspaces/:workspaceId/documents/:documentId/comments',
+    async (req) => {
+      const user = service.authenticateUser(bearerToken(req));
+      return {
+        comments: service.listDocumentComments(
+          user,
+          req.params.workspaceId,
+          req.params.documentId,
+        ),
+      };
+    },
+  );
+
+  app.post<{ Params: { workspaceId: string; documentId: string } }>(
+    '/api/v1/workspaces/:workspaceId/documents/:documentId/comments',
+    async (req, reply) => {
+      const user = service.authenticateUser(bearerToken(req));
+      const input = parseBody(CreateDocumentCommentInputSchema, req.body);
+      const result = await service.createDocumentComment(
+        user,
+        req.params.workspaceId,
+        req.params.documentId,
+        input,
+      );
+      return reply.status(201).send(result);
+    },
+  );
+
+  app.patch<{ Params: { workspaceId: string; documentId: string; commentId: string } }>(
+    '/api/v1/workspaces/:workspaceId/documents/:documentId/comments/:commentId',
+    async (req) => {
+      const user = service.authenticateUser(bearerToken(req));
+      const input = parseBody(UpdateDocumentCommentInputSchema, req.body);
+      const comment = service.updateDocumentComment(
+        user,
+        req.params.workspaceId,
+        req.params.documentId,
+        req.params.commentId,
+        input,
+      );
+      return { comment };
+    },
+  );
+
   // --- Proposals ---
 
   app.get<{
@@ -370,6 +419,16 @@ export async function createServer(config: ServerConfig): Promise<{
     const proposal = await service.createProposalAsAgent(agent, input);
     return reply.status(201).send(proposal);
   });
+
+  app.post<{ Params: { documentId: string } }>(
+    '/api/v1/agent/documents/:documentId/comments',
+    async (req, reply) => {
+      const agent = service.authenticateAgent(bearerToken(req));
+      const input = parseBody(CreateDocumentCommentInputSchema, req.body);
+      const comment = await service.createDocumentCommentAsAgent(agent, req.params.documentId, input);
+      return reply.status(201).send(comment);
+    },
+  );
 
   // --- Realtime WebSocket ---
 

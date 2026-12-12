@@ -169,6 +169,37 @@ export const documentProposals = pgTable(
   (t) => [index('proposals_doc_idx').on(t.documentId)],
 );
 
+export const documentComments = pgTable(
+  'document_comments',
+  {
+    id: uuid('id').primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    documentId: uuid('document_id')
+      .notNull()
+      .references(() => documents.id, { onDelete: 'cascade' }),
+    parentCommentId: uuid('parent_comment_id'),
+    proposalId: uuid('proposal_id').references(() => documentProposals.id, {
+      onDelete: 'set null',
+    }),
+    authorKind: text('author_kind').$type<'human' | 'agent'>().notNull(),
+    authorId: uuid('author_id').notNull(),
+    authorName: text('author_name').notNull(),
+    body: text('body').notNull(),
+    commitSha: text('commit_sha').notNull(),
+    blobSha: text('blob_sha').notNull(),
+    lineStart: integer('line_start'),
+    lineEnd: integer('line_end'),
+    quoteText: text('quote_text'),
+    status: text('status').$type<'open' | 'resolved' | 'outdated'>().notNull().default('open'),
+    resolvedBy: uuid('resolved_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('comments_doc_created_idx').on(t.documentId, t.createdAt)],
+);
+
 export const grants = pgTable(
   'grants',
   {

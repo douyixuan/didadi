@@ -30,6 +30,10 @@ Separate **content authority** from **indexing and workflow state**:
    - Humans inspect the diff in the UI and explicitly **Accept** (committing to Git with 3-way merge / CAS) or **Reject**.
 4. **CRDT extension seam:**
    - The `DocumentEngine` interface separates live draft sessions from committed Git revisions so a future Yjs hot layer can checkpoint into Git without changing the storage contract.
+5. **Document comments & inline annotations live in Didadi's PostgreSQL (anchored to Git):**
+   - Comments, inline review threads, and resolution state (`open | resolved | outdated`) are stored in Didadi's own PostgreSQL database—never committed into Git history and never delegated to external GitHub/GitLab Issues as primary storage.
+   - Each comment stores immutable Git anchors (`documentId`, `commitSha`, `blobSha`, plus optional `lineStart`, `lineEnd`, `quoteText`). When a subsequent Git commit modifies the anchored lines, open line-anchored comments transition to `outdated` while retaining one-click traceability back to their original `commitSha`.
+   - Mentioning an Agent inside a document comment dispatches a durable Task with full document + anchor context.
 
 ## Consequences
 

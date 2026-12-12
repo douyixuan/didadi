@@ -224,4 +224,123 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     expect(actions).toContain('proposal.accept');
     expect(actions).toContain('grant.revoke');
   });
+
+  it('anchors document comments to Git commits, dispatches Agent tasks, and marks edited lines outdated', async () => {
+    const alice = await api<{ token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'alice2@example.com', displayName: 'Alice', password: 'password123' },
+    });
+    const token = alice.data.token;
+
+    const ws = await api<{ workspace: { id: string }; defaultRoom: { id: string } }>('/api/v1/workspaces', {
+      method: 'POST',
+      token,
+      body: { name: 'Docs Lab', slug: 'docs-lab' },
+    });
+    const workspaceId = ws.data.workspace.id;
+    const roomId = ws.data.defaultRoom.id;
+
+    const doc = await api<{ document: { id: string; headCommit: string; headBlob: string } }>(
+      `/api/v1/workspaces/${workspaceId}/documents`,
+      {
+        method: 'POST',
+        token,
+        body: {
+          path: 'rfcs/comments.md',
+          content: '# Comments RFC\n\nLine to review carefully.\n\nFooter line.\n',
+          roomId,
+          operationId: 'op-rfc-1',
+        },
+      },
+    );
+    const docId = doc.data.document.id;
+
+    const regAgent = await api<{ agent: { id: string }; token: string }>(
+      `/api/v1/workspaces/${workspaceId}/agents`,
+      {
+        method: 'POST',
+        token,
+        body: { name: 'ReviewerBot', description: 'Reviews RFC lines', capabilities: ['document.comment'] },
+      },
+    );
+    const agentId = regAgent.data.agent.id;
+    const agentSdk = new DidadiAgentClient({ baseUrl, token: regAgent.data.token });
+
+    await api(`/api/v1/workspaces/${workspaceId}/grants`, {
+      method: 'POST',
+      token,
+      body: { agentId, scope: 'document', resource: 'rfcs/', actions: ['read'] },
+    });
+
+    // 1. Human posts a line-anchored comment mentioning the Agent
+    const lineComment = await api<{
+      comment: { id: string; commitSha: string; blobSha: string; quoteText: string; status: string };
+      createdTasks: Array<{ id: string; instruction: string }>;
+    }>(`/api/v1/workspaces/${workspaceId}/documents/${docId}/comments`, {
+      method: 'POST',
+      token,
+      body: {
+        body: '@ReviewerBot please verify this requirement',
+        lineStart: 3,
+        lineEnd: 3,
+        mentions: [agentId],
+      },
+    });
+    expect(lineComment.status).toBe(201);
+    expect(lineComment.data.comment.commitSha).toBe(doc.data.document.headCommit);
+    expect(lineComment.data.comment.blobSha).toBe(doc.data.document.headBlob);
+    expect(lineComment.data.comment.quoteText).toBe('Line to review carefully.');
+    expect(lineComment.data.createdTasks).toHaveLength(1);
+    expect(lineComment.data.createdTasks[0]?.instruction).toContain('rfcs/comments.md:3');
+
+    // 2. Agent posts a reply comment via SDK
+    const agentReply = await agentSdk.commentOnDocument(docId, {
+      parentCommentId: lineComment.data.comment.id,
+      body: 'Checked: looks consistent with ADR 0002.',
+    });
+    expect(agentReply.authorKind).toBe('agent');
+    expect(agentReply.parentCommentId).toBe(lineComment.data.comment.id);
+
+    // 3. Human posts a general (unanchored) document comment
+    const generalComment = await api<{ comment: { id: string; status: string } }>(
+      `/api/v1/workspaces/${workspaceId}/documents/${docId}/comments`,
+      {
+        method: 'POST',
+        token,
+        body: { body: 'Overall structure is clear.' },
+      },
+    );
+    expect(generalComment.status).toBe(201);
+
+    // 4. Editing the anchored line in Git marks the line comment outdated, keeping general comment open
+    const saved = await api<{ document: { headBlob: string } }>(
+      `/api/v1/workspaces/${workspaceId}/documents/${docId}`,
+      {
+        method: 'PUT',
+        token,
+        body: {
+          content: '# Comments RFC\n\nLine has been rewritten completely.\n\nFooter line.\n',
+          baseBlob: doc.data.document.headBlob,
+          operationId: 'op-rfc-2',
+        },
+      },
+    );
+    expect(saved.status).toBe(200);
+
+    const listRes = await api<{ comments: Array<{ id: string; status: string }> }>(
+      `/api/v1/workspaces/${workspaceId}/documents/${docId}/comments`,
+      { token },
+    );
+    const byId = new Map(listRes.data.comments.map((c) => [c.id, c.status]));
+    expect(byId.get(lineComment.data.comment.id)).toBe('outdated');
+    expect(byId.get(generalComment.data.comment.id)).toBe('open');
+
+    // 5. Resolve general comment
+    const resolved = await api<{ comment: { status: string } }>(
+      `/api/v1/workspaces/${workspaceId}/documents/${docId}/comments/${generalComment.data.comment.id}`,
+      { method: 'PATCH', token, body: { status: 'resolved' } },
+    );
+    expect(resolved.status).toBe(200);
+    expect(resolved.data.comment.status).toBe('resolved');
+  });
 });

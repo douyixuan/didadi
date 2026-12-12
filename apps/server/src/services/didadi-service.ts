@@ -12,11 +12,13 @@ import type {
   AuditEvent,
   ClaimedTask,
   CompleteTaskInput,
+  CreateDocumentCommentInput,
   CreateDocumentInput,
   CreateGrantInput,
   CreateProposalInput,
   CreateRoomInput,
   CreateWorkspaceInput,
+  DocumentComment,
   DocumentProposal,
   DocumentRevision,
   DocumentSnapshot,
@@ -37,6 +39,7 @@ import type {
   SaveDocumentInput,
   SendMessageInput,
   Task,
+  UpdateDocumentCommentInput,
   User,
   Workspace,
   WorkspaceMember,
@@ -117,6 +120,7 @@ export class DidadiService {
   private readonly documents = new Map<string, DocumentSummary>();
   private readonly documentOps = new Map<string, DocumentOperationRecord>();
   private readonly proposals = new Map<string, DocumentProposal>();
+  private readonly comments = new Map<string, DocumentComment>();
   private readonly agents = new Map<string, AgentRecord>();
   private readonly agentsByTokenHash = new Map<string, string>();
   private readonly grants = new Map<string, Grant>();
@@ -520,6 +524,9 @@ export class DidadiService {
     });
 
     this.hub.publish({ type: 'document.updated', workspaceId, document: updated });
+    if (written.blobSha !== doc.headBlob) {
+      this.reconcileOutdatedComments(workspaceId, updated.id, written.content);
+    }
     const receiptRoomId = input.roomId ?? updated.roomId;
     if (receiptRoomId) {
       this.postDocumentReceipt(workspaceId, receiptRoomId, actor.id, actor.displayName, 'human', updated, 'Saved');
@@ -654,6 +661,224 @@ export class DidadiService {
     this.hub.publish({ type: 'proposal.updated', workspaceId, proposal: updated });
     this.recordAudit(workspaceId, 'human', actor.id, 'proposal.reject', 'proposal', proposal.id, {});
     return updated;
+  }
+
+  // --- Document Comments (PostgreSQL-stored, Git-anchored) ---
+
+  listDocumentComments(actor: User, workspaceId: string, documentId: string): DocumentComment[] {
+    this.requireHumanMember(actor.id, workspaceId);
+    this.requireDocument(workspaceId, documentId);
+    return [...this.comments.values()]
+      .filter((c) => c.workspaceId === workspaceId && c.documentId === documentId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async createDocumentComment(
+    actor: User,
+    workspaceId: string,
+    documentId: string,
+    input: CreateDocumentCommentInput,
+  ): Promise<{ comment: DocumentComment; createdTasks: Task[] }> {
+    this.requireHumanMember(actor.id, workspaceId);
+    const comment = await this.createDocumentCommentInternal(
+      workspaceId,
+      documentId,
+      'human',
+      actor.id,
+      actor.displayName,
+      input,
+    );
+
+    const createdTasks: Task[] = [];
+    const doc = this.requireDocument(workspaceId, documentId);
+    const targetRoomId =
+      doc.roomId ??
+      [...this.rooms.values()].find((r) => r.workspaceId === workspaceId)?.id ??
+      null;
+
+    if (targetRoomId && input.mentions.length > 0) {
+      const anchor = comment.lineStart
+        ? ` (${doc.path}:${comment.lineStart}${comment.lineEnd && comment.lineEnd !== comment.lineStart ? `-${comment.lineEnd}` : ''} @ ${comment.commitSha.slice(0, 8)})`
+        : ` (${doc.path} @ ${comment.commitSha.slice(0, 8)})`;
+      for (const mentionedId of new Set(input.mentions)) {
+        const agent = this.agents.get(mentionedId);
+        if (!agent || agent.workspaceId !== workspaceId || agent.revokedAt) continue;
+        const now = new Date().toISOString();
+        const task: TaskRecord = {
+          id: randomUUID(),
+          workspaceId,
+          roomId: targetRoomId,
+          threadRootId: null,
+          sourceMessageId: comment.id,
+          agentId: agent.id,
+          requestedBy: actor.id,
+          instruction: `${comment.body}${anchor}`,
+          status: 'queued',
+          attempts: 0,
+          maxAttempts: 5,
+          leaseTokenHash: null,
+          leaseExpiresAt: null,
+          progressMessage: null,
+          progressPercent: null,
+          outcome: null,
+          lastError: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        this.tasks.set(task.id, task);
+        const pub = this.toPublicTask(task);
+        createdTasks.push(pub);
+        this.hub.publish({ type: 'task.updated', workspaceId, task: pub });
+        this.recordAudit(workspaceId, 'human', actor.id, 'task.create', 'task', task.id, {
+          agentId: agent.id,
+          documentId: doc.id,
+          commentId: comment.id,
+        });
+      }
+    }
+
+    return { comment, createdTasks };
+  }
+
+  updateDocumentComment(
+    actor: User,
+    workspaceId: string,
+    documentId: string,
+    commentId: string,
+    input: UpdateDocumentCommentInput,
+  ): DocumentComment {
+    this.requireHumanMember(actor.id, workspaceId);
+    this.requireDocument(workspaceId, documentId);
+    const comment = this.comments.get(commentId);
+    if (!comment || comment.workspaceId !== workspaceId || comment.documentId !== documentId) {
+      throw new AppError(404, 'COMMENT_NOT_FOUND', 'Document comment not found.');
+    }
+    const updated: DocumentComment = {
+      ...comment,
+      status: input.status,
+      resolvedBy: input.status === 'resolved' ? actor.id : null,
+      updatedAt: new Date().toISOString(),
+    };
+    this.comments.set(updated.id, updated);
+    this.hub.publish({ type: 'comment.updated', workspaceId, comment: updated });
+    this.recordAudit(workspaceId, 'human', actor.id, `comment.${input.status}`, 'comment', updated.id, {
+      documentId,
+    });
+    return updated;
+  }
+
+  async createDocumentCommentAsAgent(
+    agent: Agent,
+    documentId: string,
+    input: CreateDocumentCommentInput,
+  ): Promise<DocumentComment> {
+    const doc = this.requireDocument(agent.workspaceId, documentId);
+    this.requireGrant(agent.workspaceId, agent.id, 'document', doc.path, 'read');
+    return this.createDocumentCommentInternal(
+      agent.workspaceId,
+      documentId,
+      'agent',
+      agent.id,
+      agent.name,
+      input,
+    );
+  }
+
+  private async createDocumentCommentInternal(
+    workspaceId: string,
+    documentId: string,
+    authorKind: MemberKind,
+    authorId: string,
+    authorName: string,
+    input: CreateDocumentCommentInput,
+  ): Promise<DocumentComment> {
+    const doc = this.requireDocument(workspaceId, documentId);
+    if (input.parentCommentId) {
+      const parent = this.comments.get(input.parentCommentId);
+      if (!parent || parent.documentId !== documentId || parent.workspaceId !== workspaceId) {
+        throw new AppError(404, 'COMMENT_NOT_FOUND', 'Parent comment not found.');
+      }
+    }
+    if (input.lineStart && input.lineEnd && input.lineEnd < input.lineStart) {
+      throw new AppError(400, 'INVALID_LINE_RANGE', 'lineEnd must be >= lineStart.');
+    }
+
+    const git = this.getGitStore(workspaceId);
+    const snap = await this.wrapGitError(() => git.read(doc.path, input.commitSha));
+
+    let quoteText = input.quoteText ?? null;
+    if (!quoteText && input.lineStart) {
+      const lines = snap.content.split('\n');
+      const startIdx = Math.max(0, input.lineStart - 1);
+      const endIdx = Math.min(lines.length, input.lineEnd ?? input.lineStart);
+      const extracted = lines.slice(startIdx, endIdx).join('\n').trim();
+      if (extracted) {
+        quoteText = extracted.slice(0, 1000);
+      }
+    }
+
+    const now = new Date().toISOString();
+    const comment: DocumentComment = {
+      id: randomUUID(),
+      workspaceId,
+      documentId,
+      parentCommentId: input.parentCommentId ?? null,
+      proposalId: input.proposalId ?? null,
+      authorKind,
+      authorId,
+      authorName,
+      body: input.body,
+      commitSha: snap.commitSha,
+      blobSha: snap.blobSha,
+      lineStart: input.lineStart ?? null,
+      lineEnd: input.lineEnd ?? input.lineStart ?? null,
+      quoteText,
+      status: 'open',
+      resolvedBy: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.comments.set(comment.id, comment);
+    this.hub.publish({ type: 'comment.created', workspaceId, comment });
+    this.recordAudit(workspaceId, authorKind, authorId, 'comment.create', 'comment', comment.id, {
+      documentId,
+      commitSha: comment.commitSha,
+      lineStart: comment.lineStart,
+    });
+    return comment;
+  }
+
+  private reconcileOutdatedComments(workspaceId: string, documentId: string, newContent: string): void {
+    const newLines = newContent.split('\n');
+    const now = new Date().toISOString();
+    for (const comment of this.comments.values()) {
+      if (
+        comment.workspaceId !== workspaceId ||
+        comment.documentId !== documentId ||
+        comment.status !== 'open' ||
+        comment.parentCommentId !== null
+      ) {
+        continue;
+      }
+      if (!comment.lineStart && !comment.quoteText) continue;
+
+      let stillMatches = false;
+      if (comment.quoteText && newContent.includes(comment.quoteText)) {
+        stillMatches = true;
+      } else if (comment.lineStart && !comment.quoteText) {
+        stillMatches = comment.lineStart <= newLines.length;
+      }
+
+      if (!stillMatches) {
+        const updated: DocumentComment = {
+          ...comment,
+          status: 'outdated',
+          updatedAt: now,
+        };
+        this.comments.set(updated.id, updated);
+        this.hub.publish({ type: 'comment.updated', workspaceId, comment: updated });
+      }
+    }
   }
 
   // --- Agents, Grants & Tasks ---

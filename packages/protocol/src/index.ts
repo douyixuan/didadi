@@ -29,6 +29,9 @@ export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 export const ProposalStatusSchema = z.enum(['open', 'accepted', 'rejected']);
 export type ProposalStatus = z.infer<typeof ProposalStatusSchema>;
 
+export const CommentStatusSchema = z.enum(['open', 'resolved', 'outdated']);
+export type CommentStatus = z.infer<typeof CommentStatusSchema>;
+
 // --- Auth & Users ---
 
 export const RegisterInputSchema = z.object({
@@ -227,6 +230,45 @@ export const DocumentProposalSchema = z.object({
 });
 export type DocumentProposal = z.infer<typeof DocumentProposalSchema>;
 
+export const CreateDocumentCommentInputSchema = z.object({
+  body: z.string().trim().min(1).max(8000),
+  parentCommentId: z.string().uuid().nullable().optional(),
+  proposalId: z.string().uuid().nullable().optional(),
+  commitSha: z.string().length(40).optional(),
+  lineStart: z.number().int().positive().nullable().optional(),
+  lineEnd: z.number().int().positive().nullable().optional(),
+  quoteText: z.string().max(1000).nullable().optional(),
+  mentions: z.array(z.string().uuid()).default([]),
+});
+export type CreateDocumentCommentInput = z.infer<typeof CreateDocumentCommentInputSchema>;
+
+export const UpdateDocumentCommentInputSchema = z.object({
+  status: z.enum(['open', 'resolved']),
+});
+export type UpdateDocumentCommentInput = z.infer<typeof UpdateDocumentCommentInputSchema>;
+
+export const DocumentCommentSchema = z.object({
+  id: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  documentId: z.string().uuid(),
+  parentCommentId: z.string().uuid().nullable(),
+  proposalId: z.string().uuid().nullable(),
+  authorKind: MemberKindSchema,
+  authorId: z.string().uuid(),
+  authorName: z.string(),
+  body: z.string(),
+  commitSha: z.string().length(40),
+  blobSha: z.string().length(40),
+  lineStart: z.number().int().positive().nullable(),
+  lineEnd: z.number().int().positive().nullable(),
+  quoteText: z.string().nullable(),
+  status: CommentStatusSchema,
+  resolvedBy: z.string().uuid().nullable(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type DocumentComment = z.infer<typeof DocumentCommentSchema>;
+
 // --- Agents, Grants & Tasks ---
 
 export const RegisterAgentInputSchema = z.object({
@@ -350,6 +392,8 @@ export const RealtimeEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('message.created'), workspaceId: z.string().uuid(), message: MessageSchema }),
   z.object({ type: z.literal('document.updated'), workspaceId: z.string().uuid(), document: DocumentSummarySchema }),
   z.object({ type: z.literal('proposal.updated'), workspaceId: z.string().uuid(), proposal: DocumentProposalSchema }),
+  z.object({ type: z.literal('comment.created'), workspaceId: z.string().uuid(), comment: DocumentCommentSchema }),
+  z.object({ type: z.literal('comment.updated'), workspaceId: z.string().uuid(), comment: DocumentCommentSchema }),
   z.object({ type: z.literal('task.updated'), workspaceId: z.string().uuid(), task: TaskSchema }),
   z.object({ type: z.literal('agent.presence'), workspaceId: z.string().uuid(), agentId: z.string().uuid(), online: z.boolean() }),
 ]);

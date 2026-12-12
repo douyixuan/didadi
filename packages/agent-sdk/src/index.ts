@@ -2,7 +2,9 @@ import type {
   Agent,
   ClaimedTask,
   CompleteTaskInput,
+  CreateDocumentCommentInput,
   CreateProposalInput,
+  DocumentComment,
   DocumentProposal,
   DocumentSnapshot,
   FailTaskInput,
@@ -73,6 +75,17 @@ export class DidadiAgentClient {
 
   async submitProposal(input: CreateProposalInput): Promise<DocumentProposal> {
     return this.request<DocumentProposal>('POST', '/api/v1/agent/proposals', input);
+  }
+
+  async commentOnDocument(
+    documentId: string,
+    input: Omit<CreateDocumentCommentInput, 'mentions'>,
+  ): Promise<DocumentComment> {
+    return this.request<DocumentComment>(
+      'POST',
+      `/api/v1/agent/documents/${encodeURIComponent(documentId)}/comments`,
+      input,
+    );
   }
 
   /**

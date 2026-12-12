@@ -1,5 +1,6 @@
 import type {
   Agent,
+  DocumentComment,
   DocumentProposal,
   DocumentRevision,
   DocumentSnapshot,
@@ -112,6 +113,32 @@ export const api = {
     }),
   documentHistory: (wsId: string, docId: string) =>
     req<{ revisions: DocumentRevision[] }>(`/api/v1/workspaces/${wsId}/documents/${docId}/history`),
+
+  listDocumentComments: (wsId: string, docId: string) =>
+    req<{ comments: DocumentComment[] }>(`/api/v1/workspaces/${wsId}/documents/${docId}/comments`),
+  createDocumentComment: (
+    wsId: string,
+    docId: string,
+    body: string,
+    options?: { lineStart?: number; lineEnd?: number; mentions?: string[] },
+  ) =>
+    req<{ comment: DocumentComment; createdTasks: Task[] }>(
+      `/api/v1/workspaces/${wsId}/documents/${docId}/comments`,
+      {
+        method: 'POST',
+        body: {
+          body,
+          lineStart: options?.lineStart ?? null,
+          lineEnd: options?.lineEnd ?? null,
+          mentions: options?.mentions ?? [],
+        },
+      },
+    ),
+  updateDocumentComment: (wsId: string, docId: string, commentId: string, status: 'open' | 'resolved') =>
+    req<{ comment: DocumentComment }>(
+      `/api/v1/workspaces/${wsId}/documents/${docId}/comments/${commentId}`,
+      { method: 'PATCH', body: { status } },
+    ),
 
   listProposals: (wsId: string, docId?: string) =>
     req<{ proposals: DocumentProposal[] }>(
