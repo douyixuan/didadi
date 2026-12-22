@@ -27,6 +27,7 @@ import type {
   Workspace,
 } from '@didadi/protocol';
 import {
+  ApiError,
   api,
   connectRealtime,
   getStoredToken,
@@ -35,6 +36,7 @@ import {
   setGuestMode,
   setStoredToken,
 } from './api.js';
+import { clearDraft, loadDraft, saveDraft, type DocumentDraft } from './drafts.js';
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -64,6 +66,12 @@ export function App() {
   const [mentionAgentId, setMentionAgentId] = useState<string>('');
   const [registeredToken, setRegisteredToken] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [pendingDraft, setPendingDraft] = useState<DocumentDraft | null>(null);
+  const [conflictDetails, setConflictDetails] = useState<{
+    message: string;
+    conflictMarkdown?: string;
+    currentBlob?: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!getStoredToken() && !isGuestMode()) return;
@@ -201,9 +209,25 @@ export function App() {
       api.listDocumentComments(wsId, doc.id),
     ]);
     setActiveDoc(document);
-    setDraft(document.content);
     setHistory(revisions);
     setComments(docComments);
+    setConflictDetails(null);
+
+    const savedDraft = user ? loadDraft(user.id, wsId, doc.id) : null;
+    if (savedDraft && savedDraft.content !== document.content) {
+      setPendingDraft(savedDraft);
+      setDraft(document.content);
+    } else {
+      setPendingDraft(null);
+      setDraft(document.content);
+    }
+  }
+
+  function handleDraftChange(value: string) {
+    setDraft(value);
+    if (user && activeWs && activeDoc) {
+      saveDraft(user.id, activeWs.id, activeDoc.id, value, activeDoc.headBlob);
+    }
   }
 
   async function handleAddComment(e: React.FormEvent) {
@@ -222,6 +246,7 @@ export function App() {
   async function handleSaveDocument() {
     if (!activeWs || !activeDoc) return;
     setError(null);
+    setConflictDetails(null);
     try {
       const { document } = await api.saveDocument(
         activeWs.id,
@@ -230,6 +255,8 @@ export function App() {
         activeDoc.headBlob,
         activeRoom?.id,
       );
+      if (user) clearDraft(user.id, activeWs.id, activeDoc.id);
+      setPendingDraft(null);
       setActiveDoc(document);
       setDraft(document.content);
       setStatusNotice(
@@ -240,7 +267,15 @@ export function App() {
       const { revisions } = await api.documentHistory(activeWs.id, document.id);
       setHistory(revisions);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Save failed');
+      if (err instanceof ApiError && err.status === 409) {
+        setConflictDetails({
+          message: err.message,
+          conflictMarkdown: err.details?.conflictMarkdown as string | undefined,
+          currentBlob: err.details?.currentBlob as string | undefined,
+        });
+      } else {
+        setError(err instanceof Error ? err.message : 'Save failed');
+      }
     }
   }
 
@@ -552,9 +587,94 @@ export function App() {
                   <div className="bg-indigo-950/60 px-4 py-1.5 text-xs text-indigo-200">{statusNotice}</div>
                 )}
                 {error && <div className="bg-rose-950/70 px-4 py-1.5 text-xs text-rose-200">{error}</div>}
+                {pendingDraft && (
+                  <div className="flex items-center justify-between border-b border-amber-600/40 bg-amber-950/40 px-4 py-2 text-xs text-amber-200">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold">Unsaved Draft:</span>
+                      <span>Recovered local changes from {new Date(pendingDraft.savedAt).toLocaleTimeString()}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraft(pendingDraft.content);
+                          setPendingDraft(null);
+                        }}
+                        className="rounded bg-amber-600 px-2.5 py-1 font-medium text-white hover:bg-amber-500"
+                      >
+                        Restore Draft
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (user && activeWs && activeDoc) {
+                            clearDraft(user.id, activeWs.id, activeDoc.id);
+                          }
+                          setPendingDraft(null);
+                        }}
+                        className="rounded border border-amber-700/60 px-2 py-1 text-amber-300 hover:bg-amber-900/50"
+                      >
+                        Discard
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {conflictDetails && (
+                  <div className="border-b border-rose-600/40 bg-rose-950/40 p-4 text-xs text-rose-200">
+                    <div className="flex items-center justify-between font-semibold text-rose-100">
+                      <span>Git Merge Conflict (409 CONFLICT)</span>
+                      <button
+                        type="button"
+                        onClick={() => setConflictDetails(null)}
+                        className="text-rose-400 hover:text-white"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                    <p className="mt-1 text-slate-300">
+                      {conflictDetails.message}. Another member committed changes to the same section.
+                      Your local draft is preserved below.
+                    </p>
+                    {conflictDetails.conflictMarkdown && (
+                      <div className="mt-2">
+                        <div className="mb-1 font-semibold text-slate-400">Conflict Preview:</div>
+                        <pre className="max-h-40 overflow-y-auto rounded bg-slate-950 p-2 font-mono text-[11px] text-slate-300">
+                          {conflictDetails.conflictMarkdown}
+                        </pre>
+                        <div className="mt-2 flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (conflictDetails.conflictMarkdown) {
+                                handleDraftChange(conflictDetails.conflictMarkdown);
+                              }
+                              setConflictDetails(null);
+                            }}
+                            className="rounded bg-rose-700 px-2.5 py-1 font-medium text-white hover:bg-rose-600"
+                          >
+                            Load Conflict Markers into Editor
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (activeDoc) {
+                                void handleOpenDocument(activeDoc);
+                                if (user && activeWs) clearDraft(user.id, activeWs.id, activeDoc.id);
+                              }
+                              setConflictDetails(null);
+                            }}
+                            className="rounded border border-rose-700 px-2.5 py-1 text-rose-300 hover:bg-rose-900/50"
+                          >
+                            Reset to Latest Server Commit
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
                 <textarea
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
+                  onChange={(e) => handleDraftChange(e.target.value)}
                   className="flex-1 resize-none bg-slate-950 p-4 font-mono text-sm leading-relaxed text-slate-100 focus:outline-none"
                 />
                 {proposals.filter((p) => p.documentId === activeDoc.id && p.status === 'open').length > 0 && (
