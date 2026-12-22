@@ -76,6 +76,7 @@ export function App() {
   const [replyToMessage, setReplyToMessage] = useState<Message | null>(null);
   const [activeThreadRoot, setActiveThreadRoot] = useState<Message | null>(null);
   const [threadReplyText, setThreadReplyText] = useState('');
+  const [threadReplies, setThreadReplies] = useState<Message[]>([]);
 
   useEffect(() => {
     if (!getStoredToken() && !isGuestMode()) return;
@@ -120,9 +121,15 @@ export function App() {
 
     return connectRealtime(wsId, (ev) => {
       if (ev.type === 'message.created') {
-        setMessages((prev) =>
-          prev.some((m) => m.id === ev.message.id) ? prev : [...prev, ev.message],
-        );
+        if (!ev.message.threadRootId) {
+          setMessages((prev) =>
+            prev.some((m) => m.id === ev.message.id) ? prev : [...prev, ev.message],
+          );
+        } else {
+          setThreadReplies((prev) =>
+            prev.some((m) => m.id === ev.message.id) ? prev : [...prev, ev.message],
+          );
+        }
       } else if (ev.type === 'document.updated') {
         setDocuments((prev) => {
           const rest = prev.filter((d) => d.id !== ev.document.id);
@@ -149,9 +156,28 @@ export function App() {
   }, [activeWs]);
 
   useEffect(() => {
+    setReplyToMessage(null);
+    setActiveThreadRoot(null);
+    setThreadReplyText('');
+    setThreadReplies([]);
     if (!activeWs || !activeRoom) return;
     api.listMessages(activeWs.id, activeRoom.id).then((r) => setMessages(r.messages));
   }, [activeWs, activeRoom]);
+
+  useEffect(() => {
+    if (!activeWs || !activeRoom || !activeThreadRoot) {
+      setThreadReplies([]);
+      return;
+    }
+    api
+      .listMessages(activeWs.id, activeRoom.id, activeThreadRoot.id)
+      .then((r) => {
+        setThreadReplies(r.messages.filter((m) => m.threadRootId === activeThreadRoot.id));
+      })
+      .catch((err) => {
+        console.error('Failed to load thread replies:', err);
+      });
+  }, [activeWs, activeRoom, activeThreadRoot]);
 
   async function handleAuth(e: React.FormEvent) {
     e.preventDefault();
@@ -314,7 +340,7 @@ export function App() {
   async function handleSendThreadReply(e: React.FormEvent) {
     e.preventDefault();
     if (!activeWs || !activeRoom || !activeThreadRoot || !threadReplyText.trim()) return;
-    await api.sendMessage(
+    const { message: replyMsg } = await api.sendMessage(
       activeWs.id,
       activeRoom.id,
       threadReplyText.trim(),
@@ -323,6 +349,9 @@ export function App() {
         threadRootId: activeThreadRoot.id,
         replyToMessageId: activeThreadRoot.id,
       },
+    );
+    setThreadReplies((prev) =>
+      prev.some((m) => m.id === replyMsg.id) ? prev : [...prev, replyMsg],
     );
     setThreadReplyText('');
   }
@@ -553,7 +582,13 @@ export function App() {
                   <li key={room.id}>
                     <button
                       type="button"
-                      onClick={() => setActiveRoom(room)}
+                      onClick={() => {
+                        setActiveRoom(room);
+                        setReplyToMessage(null);
+                        setActiveThreadRoot(null);
+                        setThreadReplyText('');
+                        setThreadReplies([]);
+                      }}
                       className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm ${
                         activeRoom?.id === room.id ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-800/60'
                       }`}
@@ -864,15 +899,13 @@ export function App() {
                   <div className="my-2 flex items-center gap-2 text-xs text-slate-500">
                     <div className="h-px flex-1 bg-slate-800" />
                     <span>
-                      Replies ({messages.filter((m) => m.threadRootId === activeThreadRoot.id).length})
+                      Replies ({threadReplies.length})
                     </span>
                     <div className="h-px flex-1 bg-slate-800" />
                   </div>
 
                   {/* Thread replies (including Agent task replies) */}
-                  {messages
-                    .filter((m) => m.threadRootId === activeThreadRoot.id)
-                    .map((m) => (
+                  {threadReplies.map((m) => (
                       <div
                         key={m.id}
                         className="rounded-lg border border-slate-800/80 bg-slate-900/70 p-3 text-sm"

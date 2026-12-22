@@ -124,10 +124,14 @@ export const api = {
           body: { name, kind: 'channel' },
         }),
 
-  listMessages: (wsId: string, roomId: string) =>
+  listMessages: (wsId: string, roomId: string, threadRootId?: string) =>
     isGuestMode()
-      ? guestApi.listMessages(wsId, roomId)
-      : req<{ messages: Message[] }>(`/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`),
+      ? guestApi.listMessages(wsId, roomId, threadRootId)
+      : req<{ messages: Message[] }>(
+          `/api/v1/workspaces/${wsId}/rooms/${roomId}/messages${
+            threadRootId ? `?threadRootId=${encodeURIComponent(threadRootId)}` : ''
+          }`,
+        ),
 
   sendMessage: (
     wsId: string,

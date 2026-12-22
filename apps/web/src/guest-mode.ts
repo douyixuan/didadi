@@ -396,8 +396,14 @@ export const guestApi = {
     return { room };
   },
 
-  listMessages: async (wsId: string, roomId: string) => ({
-    messages: loadState().messages.filter((m) => m.workspaceId === wsId && m.roomId === roomId),
+  listMessages: async (wsId: string, roomId: string, threadRootId?: string) => ({
+    messages: loadState().messages.filter((m) => {
+      if (m.workspaceId !== wsId || m.roomId !== roomId) return false;
+      if (threadRootId) {
+        return m.id === threadRootId || m.threadRootId === threadRootId;
+      }
+      return !m.threadRootId;
+    }),
   }),
 
   sendMessage: async (
