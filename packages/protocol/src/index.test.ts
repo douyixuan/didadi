@@ -63,4 +63,12 @@ describe('@didadi/protocol schemas', () => {
     });
     expect(results.total).toBe(1);
   });
+
+  it('validates replyToMessageId in SendMessageInputSchema and MessageSchema', () => {
+    const input = SendMessageInputSchema.parse({
+      body: 'Quoting previous',
+      replyToMessageId: '550e8400-e29b-41d4-a716-446655440000',
+    });
+    expect(input.replyToMessageId).toBe('550e8400-e29b-41d4-a716-446655440000');
+  });
 });

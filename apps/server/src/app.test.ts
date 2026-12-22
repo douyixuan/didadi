@@ -545,4 +545,84 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     });
     expect(forbiddenSearch.status).toBe(403);
   });
+
+  it('supports message quotes (reply-to), thread navigation, and rejects cross-room quotes', async () => {
+    // 1. Register Alice
+    const reg = await api<{ user: { id: string }; token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'quoter@example.com', displayName: 'Quoter Alice', password: 'password123' },
+    });
+    const token = reg.data.token;
+
+    // 2. Create Workspace and 2 Rooms
+    const ws = await api<{ workspace: { id: string }; defaultRoom: { id: string } }>('/api/v1/workspaces', {
+      method: 'POST',
+      token,
+      body: { name: 'Quote Team', slug: 'quote-team' },
+    });
+    const wsId = ws.data.workspace.id;
+    const room1Id = ws.data.defaultRoom.id;
+
+    const r2 = await api<{ room: { id: string } }>(`/api/v1/workspaces/${wsId}/rooms`, {
+      method: 'POST',
+      token,
+      body: { name: 'second-room', kind: 'channel' },
+    });
+    const room2Id = r2.data.room.id;
+
+    // 3. Post original message M1 in Room 1
+    const m1Res = await api<{ message: { id: string; body: string } }>(
+      `/api/v1/workspaces/${wsId}/rooms/${room1Id}/messages`,
+      { method: 'POST', token, body: { body: 'This is the initial message.' } },
+    );
+    expect(m1Res.status).toBe(201);
+    const m1Id = m1Res.data.message.id;
+
+    // 4. Quote M1 in Room 1
+    const m2Res = await api<{ message: { id: string; replyToMessageId: string | null } }>(
+      `/api/v1/workspaces/${wsId}/rooms/${room1Id}/messages`,
+      {
+        method: 'POST',
+        token,
+        body: { body: 'I agree with this point.', replyToMessageId: m1Id },
+      },
+    );
+    expect(m2Res.status).toBe(201);
+    expect(m2Res.data.message.replyToMessageId).toBe(m1Id);
+
+    // 5. Reply in thread of M1 in Room 1
+    const m3Res = await api<{ message: { id: string; threadRootId: string | null; replyToMessageId: string | null } }>(
+      `/api/v1/workspaces/${wsId}/rooms/${room1Id}/messages`,
+      {
+        method: 'POST',
+        token,
+        body: { body: 'Detailed threaded reply.', threadRootId: m1Id, replyToMessageId: m1Id },
+      },
+    );
+    expect(m3Res.status).toBe(201);
+    expect(m3Res.data.message.threadRootId).toBe(m1Id);
+    expect(m3Res.data.message.replyToMessageId).toBe(m1Id);
+
+    // 6. Cross-room quote rejection: quoting M1 (Room 1) inside Room 2 must fail 404
+    const crossQuote = await api(
+      `/api/v1/workspaces/${wsId}/rooms/${room2Id}/messages`,
+      {
+        method: 'POST',
+        token,
+        body: { body: 'Attempting invalid quote.', replyToMessageId: m1Id },
+      },
+    );
+    expect(crossQuote.status).toBe(404);
+
+    // 7. Cross-room threadRootId rejection: setting threadRootId to M1 (Room 1) inside Room 2 must fail 404
+    const crossThread = await api(
+      `/api/v1/workspaces/${wsId}/rooms/${room2Id}/messages`,
+      {
+        method: 'POST',
+        token,
+        body: { body: 'Attempting invalid thread reply.', threadRootId: m1Id },
+      },
+    );
+    expect(crossThread.status).toBe(404);
+  });
 });

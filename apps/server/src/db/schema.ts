@@ -108,6 +108,7 @@ export const messages = pgTable(
       .notNull()
       .references(() => rooms.id, { onDelete: 'cascade' }),
     threadRootId: uuid('thread_root_id'),
+    replyToMessageId: uuid('reply_to_message_id'),
     senderKind: text('sender_kind').$type<'human' | 'agent'>().notNull(),
     senderId: uuid('sender_id').notNull(),
     senderName: text('sender_name').notNull(),

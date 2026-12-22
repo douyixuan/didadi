@@ -400,14 +400,21 @@ export const guestApi = {
     messages: loadState().messages.filter((m) => m.workspaceId === wsId && m.roomId === roomId),
   }),
 
-  sendMessage: async (wsId: string, roomId: string, body: string, mentions: string[] = []) => {
+  sendMessage: async (
+    wsId: string,
+    roomId: string,
+    body: string,
+    mentions: string[] = [],
+    options?: { threadRootId?: string | null; replyToMessageId?: string | null },
+  ) => {
     const state = loadState();
     const now = new Date().toISOString();
     const message: Message = {
       id: crypto.randomUUID(),
       workspaceId: wsId,
       roomId,
-      threadRootId: null,
+      threadRootId: options?.threadRootId ?? null,
+      replyToMessageId: options?.replyToMessageId ?? null,
       senderKind: 'human',
       senderId: state.user.id,
       senderName: state.user.displayName,
@@ -449,7 +456,8 @@ export const guestApi = {
         id: crypto.randomUUID(),
         workspaceId: wsId,
         roomId,
-        threadRootId: null,
+        threadRootId: task.threadRootId ?? task.sourceMessageId,
+        replyToMessageId: task.sourceMessageId,
         senderKind: 'agent',
         senderId: agent.id,
         senderName: agent.name,

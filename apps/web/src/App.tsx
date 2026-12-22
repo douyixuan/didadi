@@ -9,6 +9,7 @@ import {
   LogOut,
   MessageSquare,
   Plus,
+  Quote,
   Save,
   Send,
   X,
@@ -72,6 +73,9 @@ export function App() {
     conflictMarkdown?: string;
     currentBlob?: string;
   } | null>(null);
+  const [replyToMessage, setReplyToMessage] = useState<Message | null>(null);
+  const [activeThreadRoot, setActiveThreadRoot] = useState<Message | null>(null);
+  const [threadReplyText, setThreadReplyText] = useState('');
 
   useEffect(() => {
     if (!getStoredToken() && !isGuestMode()) return;
@@ -295,9 +299,32 @@ export function App() {
     e.preventDefault();
     if (!activeWs || !activeRoom || !newMessage.trim()) return;
     const mentions = mentionAgentId ? [mentionAgentId] : [];
-    await api.sendMessage(activeWs.id, activeRoom.id, newMessage.trim(), mentions);
+    await api.sendMessage(
+      activeWs.id,
+      activeRoom.id,
+      newMessage.trim(),
+      mentions,
+      replyToMessage ? { replyToMessageId: replyToMessage.id } : undefined,
+    );
     setNewMessage('');
     setMentionAgentId('');
+    setReplyToMessage(null);
+  }
+
+  async function handleSendThreadReply(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeWs || !activeRoom || !activeThreadRoot || !threadReplyText.trim()) return;
+    await api.sendMessage(
+      activeWs.id,
+      activeRoom.id,
+      threadReplyText.trim(),
+      [],
+      {
+        threadRootId: activeThreadRoot.id,
+        replyToMessageId: activeThreadRoot.id,
+      },
+    );
+    setThreadReplyText('');
   }
 
   async function handleProposalDecision(proposalId: string, accept: boolean) {
@@ -802,78 +829,235 @@ export function App() {
 
           {/* Right Discussion & Tasks Pane */}
           <section className="col-span-4 flex flex-col overflow-hidden bg-slate-950/60">
-            <div className="border-b border-slate-800 px-4 py-2.5 text-sm font-medium">
-              #{activeRoom?.name ?? 'room'}
-            </div>
-            <div className="flex-1 space-y-3 overflow-y-auto p-4">
-              {messages.map((m) => (
-                <div key={m.id} className="rounded-lg border border-slate-800/80 bg-slate-900/70 p-3 text-sm">
-                  <div className="flex items-center justify-between text-xs text-slate-400">
-                    <span className="font-medium text-slate-200">
-                      {m.senderName} {m.senderKind === 'agent' && <span className="text-indigo-400">[Agent]</span>}
-                    </span>
-                    <span>{new Date(m.createdAt).toLocaleTimeString()}</span>
+            {activeThreadRoot ? (
+              <div className="flex flex-1 flex-col overflow-hidden">
+                <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/80 px-4 py-2.5 text-sm font-medium">
+                  <div className="flex items-center gap-2">
+                    <MessageSquare className="h-4 w-4 text-indigo-400" />
+                    <span>Thread</span>
+                    <span className="text-xs text-slate-400">with {activeThreadRoot.senderName}</span>
                   </div>
-                  <p className="mt-1 whitespace-pre-wrap text-slate-200">{m.body}</p>
+                  <button
+                    type="button"
+                    onClick={() => setActiveThreadRoot(null)}
+                    className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
                 </div>
-              ))}
-            </div>
 
-            {tasks.length > 0 && (
-              <div className="max-h-36 overflow-y-auto border-t border-slate-800 bg-slate-900/60 px-4 py-2">
-                <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Agent Tasks
-                </div>
-                {tasks.slice(0, 4).map((t) => (
-                  <div key={t.id} className="flex items-center justify-between py-1 text-xs">
-                    <span className="truncate pr-2 text-slate-300">
-                      [{t.status}] {t.progressMessage ?? t.instruction}
+                <div className="flex-1 space-y-3 overflow-y-auto p-4">
+                  {/* Root message */}
+                  <div className="rounded-lg border border-indigo-700/60 bg-indigo-950/20 p-3 text-sm">
+                    <div className="flex items-center justify-between text-xs text-slate-400">
+                      <span className="font-medium text-indigo-200">
+                        {activeThreadRoot.senderName}{' '}
+                        {activeThreadRoot.senderKind === 'agent' && (
+                          <span className="text-indigo-400">[Agent]</span>
+                        )}
+                      </span>
+                      <span>{new Date(activeThreadRoot.createdAt).toLocaleTimeString()}</span>
+                    </div>
+                    <p className="mt-1 whitespace-pre-wrap text-slate-200">{activeThreadRoot.body}</p>
+                  </div>
+
+                  <div className="my-2 flex items-center gap-2 text-xs text-slate-500">
+                    <div className="h-px flex-1 bg-slate-800" />
+                    <span>
+                      Replies ({messages.filter((m) => m.threadRootId === activeThreadRoot.id).length})
                     </span>
-                    {(t.status === 'queued' || t.status === 'running') && (
+                    <div className="h-px flex-1 bg-slate-800" />
+                  </div>
+
+                  {/* Thread replies (including Agent task replies) */}
+                  {messages
+                    .filter((m) => m.threadRootId === activeThreadRoot.id)
+                    .map((m) => (
+                      <div
+                        key={m.id}
+                        className="rounded-lg border border-slate-800/80 bg-slate-900/70 p-3 text-sm"
+                      >
+                        <div className="flex items-center justify-between text-xs text-slate-400">
+                          <span className="font-medium text-slate-200">
+                            {m.senderName}{' '}
+                            {m.senderKind === 'agent' && (
+                              <span className="text-indigo-400">[Agent Task Reply]</span>
+                            )}
+                          </span>
+                          <span>{new Date(m.createdAt).toLocaleTimeString()}</span>
+                        </div>
+                        <p className="mt-1 whitespace-pre-wrap text-slate-200">{m.body}</p>
+                      </div>
+                    ))}
+                </div>
+
+                <form onSubmit={handleSendThreadReply} className="border-t border-slate-800 p-3">
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={threadReplyText}
+                      onChange={(e) => setThreadReplyText(e.target.value)}
+                      placeholder="Reply in thread..."
+                      className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-lg bg-indigo-600 px-3 py-2 text-white hover:bg-indigo-500"
+                    >
+                      <Send className="h-4 w-4" />
+                    </button>
+                  </div>
+                </form>
+              </div>
+            ) : (
+              <>
+                <div className="border-b border-slate-800 px-4 py-2.5 text-sm font-medium">
+                  #{activeRoom?.name ?? 'room'}
+                </div>
+                <div className="flex-1 space-y-3 overflow-y-auto p-4">
+                  {messages.map((m) => {
+                    const quoted = m.replyToMessageId
+                      ? messages.find((q) => q.id === m.replyToMessageId)
+                      : null;
+                    const replyCount = messages.filter((r) => r.threadRootId === m.id).length;
+
+                    return (
+                      <div
+                        key={m.id}
+                        className="group rounded-lg border border-slate-800/80 bg-slate-900/70 p-3 text-sm"
+                      >
+                        <div className="flex items-center justify-between text-xs text-slate-400">
+                          <span className="font-medium text-slate-200">
+                            {m.senderName}{' '}
+                            {m.senderKind === 'agent' && (
+                              <span className="text-indigo-400">[Agent]</span>
+                            )}
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <span>{new Date(m.createdAt).toLocaleTimeString()}</span>
+                            <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100">
+                              <button
+                                type="button"
+                                onClick={() => setReplyToMessage(m)}
+                                title="Quote / Reply"
+                                className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                              >
+                                <Quote className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setActiveThreadRoot(m)}
+                                title="Reply in thread"
+                                className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                              >
+                                <MessageSquare className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        {quoted && (
+                          <div className="mt-1.5 rounded border-l-2 border-indigo-500 bg-slate-950/60 px-2 py-1 text-xs text-slate-400">
+                            <span className="font-medium text-slate-300">{quoted.senderName}:</span>{' '}
+                            <span className="line-clamp-1 italic">{quoted.body}</span>
+                          </div>
+                        )}
+
+                        <p className="mt-1 whitespace-pre-wrap text-slate-200">{m.body}</p>
+
+                        {replyCount > 0 && (
+                          <div className="mt-2 border-t border-slate-800/60 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => setActiveThreadRoot(m)}
+                              className="inline-flex items-center gap-1 text-xs text-indigo-400 hover:underline"
+                            >
+                              <MessageSquare className="h-3 w-3" />
+                              {replyCount} {replyCount === 1 ? 'reply' : 'replies'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {tasks.length > 0 && (
+                  <div className="max-h-36 overflow-y-auto border-t border-slate-800 bg-slate-900/60 px-4 py-2">
+                    <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      Agent Tasks
+                    </div>
+                    {tasks.slice(0, 4).map((t) => (
+                      <div key={t.id} className="flex items-center justify-between py-1 text-xs">
+                        <span className="truncate pr-2 text-slate-300">
+                          [{t.status}] {t.progressMessage ?? t.instruction}
+                        </span>
+                        {(t.status === 'queued' || t.status === 'running') && (
+                          <button
+                            type="button"
+                            onClick={() => api.cancelTask(activeWs.id, t.id)}
+                            className="text-rose-400 hover:underline"
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <form onSubmit={handleSendMessage} className="border-t border-slate-800 p-3 space-y-2">
+                  {replyToMessage && (
+                    <div className="flex items-center justify-between rounded-md border border-indigo-800/60 bg-indigo-950/50 px-3 py-1.5 text-xs text-indigo-200">
+                      <div className="flex items-center gap-1.5 truncate">
+                        <Quote className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+                        <span>
+                          Replying to <strong>{replyToMessage.senderName}</strong>:
+                        </span>
+                        <span className="truncate italic text-slate-300">"{replyToMessage.body}"</span>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => api.cancelTask(activeWs.id, t.id)}
-                        className="text-rose-400 hover:underline"
+                        onClick={() => setReplyToMessage(null)}
+                        className="text-slate-400 hover:text-white"
                       >
-                        Cancel
+                        <X className="h-3.5 w-3.5" />
                       </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
+                    </div>
+                  )}
 
-            <form onSubmit={handleSendMessage} className="border-t border-slate-800 p-3 space-y-2">
-              {agents.length > 0 && (
-                <select
-                  value={mentionAgentId}
-                  onChange={(e) => setMentionAgentId(e.target.value)}
-                  className="w-full rounded-md border border-slate-800 bg-slate-900 px-2 py-1 text-xs text-slate-300"
-                >
-                  <option value="">No Agent mention</option>
-                  {agents.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      Dispatch task to @{a.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={newMessage}
-                  onChange={(e) => setNewMessage(e.target.value)}
-                  placeholder="Write a message..."
-                  className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm"
-                />
-                <button
-                  type="submit"
-                  className="rounded-lg bg-indigo-600 px-3 py-2 text-white hover:bg-indigo-500"
-                >
-                  <Send className="h-4 w-4" />
-                </button>
-              </div>
-            </form>
+                  {agents.length > 0 && (
+                    <select
+                      value={mentionAgentId}
+                      onChange={(e) => setMentionAgentId(e.target.value)}
+                      className="w-full rounded-md border border-slate-800 bg-slate-900 px-2 py-1 text-xs text-slate-300"
+                    >
+                      <option value="">No Agent mention</option>
+                      {agents.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          Dispatch task to @{a.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newMessage}
+                      onChange={(e) => setNewMessage(e.target.value)}
+                      placeholder="Write a message..."
+                      className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-lg bg-indigo-600 px-3 py-2 text-white hover:bg-indigo-500"
+                    >
+                      <Send className="h-4 w-4" />
+                    </button>
+                  </div>
+                </form>
+              </>
+            )}
           </section>
         </div>
       )}

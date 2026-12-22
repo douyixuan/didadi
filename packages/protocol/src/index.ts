@@ -126,6 +126,7 @@ export type MessageMetadata = z.infer<typeof MessageMetadataSchema>;
 export const SendMessageInputSchema = z.object({
   body: z.string().min(1).max(16000),
   threadRootId: z.string().uuid().nullable().optional(),
+  replyToMessageId: z.string().uuid().nullable().optional(),
   mentions: z.array(z.string().uuid()).default([]),
   idempotencyKey: z.string().min(1).max(128).optional(),
 });
@@ -136,6 +137,7 @@ export const MessageSchema = z.object({
   workspaceId: z.string().uuid(),
   roomId: z.string().uuid(),
   threadRootId: z.string().uuid().nullable(),
+  replyToMessageId: z.string().uuid().nullable().optional(),
   senderKind: MemberKindSchema,
   senderId: z.string().uuid(),
   senderName: z.string(),
