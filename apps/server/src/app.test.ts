@@ -29,7 +29,7 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     await rm(dataDir, { recursive: true, force: true });
   });
 
-  async function api<T>(path: string, options: { method?: string; token?: string; body?: unknown } = {}): Promise<{ status: number; data: T }> {
+  async function api<T>(path: string, options: { method?: string; token?: string; body?: unknown } = {}): Promise<{ status: number; headers: Headers; data: T }> {
     const res = await fetch(`${baseUrl}${path}`, {
       method: options.method ?? 'GET',
       headers: {
@@ -38,8 +38,9 @@ describe('Didadi v1 end-to-end vertical slice', () => {
       },
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
     });
-    const data = (await res.json()) as T;
-    return { status: res.status, data };
+    const contentType = res.headers.get('content-type');
+    const data = (contentType && contentType.includes('application/json') ? await res.json() : await res.text()) as T;
+    return { status: res.status, headers: res.headers, data };
   }
 
   it('runs two humans + external Agent SDK + Git document + proposal review + grant revocation', async () => {
@@ -342,5 +343,92 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     );
     expect(resolved.status).toBe(200);
     expect(resolved.data.comment.status).toBe('resolved');
+  });
+
+  it('attaches security headers to responses', async () => {
+    const res = await api<{ status: string }>('/health');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(res.headers.get('x-frame-options')).toBe('DENY');
+    expect(res.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
+  });
+
+  it('enforces rate limiting on auth endpoints with 429 response and Retry-After header', async () => {
+    const customDir = await mkdtemp(join(tmpdir(), 'didadi-rate-limit-'));
+    const { app: rateLimitedApp } = await createServer({
+      port: 0,
+      host: '127.0.0.1',
+      nodeEnv: 'test',
+      dataDir: customDir,
+      corsOrigin: '*',
+      authRateLimitMax: 2,
+      authRateLimitWindowMs: 5000,
+      enableRateLimit: true,
+    });
+    const addr = await rateLimitedApp.listen({ port: 0, host: '127.0.0.1' });
+
+    try {
+      // First attempt: OK
+      const r1 = await fetch(`${addr}/api/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'user@example.com', password: 'badpassword' }),
+      });
+      expect(r1.status).toBe(401);
+
+      // Second attempt: OK
+      const r2 = await fetch(`${addr}/api/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'user@example.com', password: 'badpassword' }),
+      });
+      expect(r2.status).toBe(401);
+
+      // Third attempt: 429 RATE_LIMIT_EXCEEDED
+      const r3 = await fetch(`${addr}/api/v1/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'user@example.com', password: 'badpassword' }),
+      });
+      expect(r3.status).toBe(429);
+      expect(r3.headers.get('retry-after')).toBeTruthy();
+      const body = (await r3.json()) as { code: string; message: string };
+      expect(body.code).toBe('RATE_LIMIT_EXCEEDED');
+    } finally {
+      await rateLimitedApp.close();
+      await rm(customDir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces body limit on oversized JSON payloads with 413 response', async () => {
+    const customDir = await mkdtemp(join(tmpdir(), 'didadi-body-limit-'));
+    const { app: limitedApp } = await createServer({
+      port: 0,
+      host: '127.0.0.1',
+      nodeEnv: 'test',
+      dataDir: customDir,
+      corsOrigin: '*',
+      maxBodySize: 256,
+    });
+    const addr = await limitedApp.listen({ port: 0, host: '127.0.0.1' });
+
+    try {
+      const oversizedPayload = {
+        email: 'test@example.com',
+        displayName: 'Test',
+        password: 'p'.repeat(500),
+      };
+      const res = await fetch(`${addr}/api/v1/auth/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(oversizedPayload),
+      });
+      expect(res.status).toBe(413);
+      const data = (await res.json()) as { code: string; message: string };
+      expect(data.code).toBe('PAYLOAD_TOO_LARGE');
+    } finally {
+      await limitedApp.close();
+      await rm(customDir, { recursive: true, force: true });
+    }
   });
 });

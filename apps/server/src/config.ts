@@ -8,6 +8,10 @@ const EnvSchema = z.object({
   DATABASE_URL: z.string().optional(),
   DIDADI_DATA_DIR: z.string().default('./data'),
   CORS_ORIGIN: z.string().default('http://localhost:5173'),
+  MAX_BODY_SIZE: z.coerce.number().int().positive().default(1048576),
+  AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
+  AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60000),
+  ENABLE_RATE_LIMIT: z.preprocess((val) => (val === undefined ? true : val === 'true' || val === true), z.boolean()).default(true),
 });
 
 export type ServerConfig = {
@@ -17,6 +21,10 @@ export type ServerConfig = {
   databaseUrl?: string;
   dataDir: string;
   corsOrigin: string;
+  maxBodySize?: number;
+  authRateLimitMax?: number;
+  authRateLimitWindowMs?: number;
+  enableRateLimit?: boolean;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -28,5 +36,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     databaseUrl: parsed.DATABASE_URL,
     dataDir: resolve(parsed.DIDADI_DATA_DIR),
     corsOrigin: parsed.CORS_ORIGIN,
+    maxBodySize: parsed.MAX_BODY_SIZE,
+    authRateLimitMax: parsed.AUTH_RATE_LIMIT_MAX,
+    authRateLimitWindowMs: parsed.AUTH_RATE_LIMIT_WINDOW_MS,
+    enableRateLimit: parsed.ENABLE_RATE_LIMIT,
   };
 }
