@@ -26,10 +26,19 @@ import type {
   User,
   Workspace,
 } from '@didadi/protocol';
-import { api, connectRealtime, getStoredToken, setStoredToken } from './api.js';
+import {
+  api,
+  connectRealtime,
+  getStoredToken,
+  isGuestMode,
+  resetGuestState,
+  setGuestMode,
+  setStoredToken,
+} from './api.js';
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
+  const [guest, setGuest] = useState<boolean>(() => isGuestMode());
   const [authMode, setAuthMode] = useState<'login' | 'register'>('register');
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -57,11 +66,15 @@ export function App() {
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!getStoredToken()) return;
+    if (!getStoredToken() && !isGuestMode()) return;
     api
       .me()
       .then(({ user: u }) => setUser(u))
-      .catch(() => setStoredToken(null));
+      .catch(() => {
+        setStoredToken(null);
+        setGuestMode(false);
+        setGuest(false);
+      });
   }, []);
 
   useEffect(() => {
@@ -88,6 +101,9 @@ export function App() {
       setAgents(a.agents);
       setTasks(t.tasks);
       setProposals(p.proposals);
+      if (d.documents[0]) {
+        void handleOpenDocument(d.documents[0], wsId);
+      }
     });
 
     return connectRealtime(wsId, (ev) => {
@@ -168,12 +184,21 @@ export function App() {
     setHistory(revisions);
   }
 
-  async function handleOpenDocument(doc: DocumentSummary) {
-    if (!activeWs) return;
+  async function handleEnterGuestMode() {
+    setError(null);
+    setGuestMode(true);
+    setGuest(true);
+    const { user: u } = await api.me();
+    setUser(u);
+  }
+
+  async function handleOpenDocument(doc: DocumentSummary, explicitWsId?: string) {
+    const wsId = explicitWsId ?? activeWs?.id;
+    if (!wsId) return;
     const [{ document }, { revisions }, { comments: docComments }] = await Promise.all([
-      api.readDocument(activeWs.id, doc.id),
-      api.documentHistory(activeWs.id, doc.id),
-      api.listDocumentComments(activeWs.id, doc.id),
+      api.readDocument(wsId, doc.id),
+      api.documentHistory(wsId, doc.id),
+      api.listDocumentComments(wsId, doc.id),
     ]);
     setActiveDoc(document);
     setDraft(document.content);
@@ -317,6 +342,18 @@ export function App() {
               {authMode === 'register' ? 'Create Account' : 'Sign In'}
             </button>
           </form>
+          <div className="mt-5 border-t border-slate-800 pt-5">
+            <button
+              type="button"
+              onClick={() => void handleEnterGuestMode()}
+              className="w-full rounded-lg border border-slate-700 bg-slate-800/80 py-2.5 text-sm font-medium text-slate-100 hover:bg-slate-800"
+            >
+              Continue as Guest (Local Preview)
+            </button>
+            <p className="mt-2 text-center text-xs text-slate-400">
+              Try Git documents, Agent proposals &amp; anchored comments directly in your browser without a backend server.
+            </p>
+          </div>
         </div>
       </div>
     );
@@ -324,6 +361,36 @@ export function App() {
 
   return (
     <div className="flex h-screen flex-col">
+      {guest && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-800/70 bg-amber-950/60 px-4 py-1.5 text-xs text-amber-200">
+          <span>
+            <strong>Guest Preview Mode</strong> · Running locally in your browser (not connected to a self-hosted Git/PostgreSQL server).
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                resetGuestState();
+                window.location.reload();
+              }}
+              className="rounded bg-amber-900/70 px-2 py-0.5 hover:bg-amber-800"
+            >
+              Reset Demo
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setGuestMode(false);
+                setGuest(false);
+                setUser(null);
+              }}
+              className="rounded bg-slate-800 px-2 py-0.5 text-slate-200 hover:bg-slate-700"
+            >
+              Sign In
+            </button>
+          </div>
+        </div>
+      )}
       <header className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-4 py-2.5">
         <div className="flex items-center gap-3">
           <span className="font-semibold tracking-tight text-indigo-400">Didadi</span>
@@ -353,11 +420,13 @@ export function App() {
             onClick={() => {
               void api.logout();
               setStoredToken(null);
+              setGuestMode(false);
+              setGuest(false);
               setUser(null);
             }}
             className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2.5 py-1 text-xs hover:bg-slate-700"
           >
-            <LogOut className="h-3.5 w-3.5" /> Sign Out
+            <LogOut className="h-3.5 w-3.5" /> {guest ? 'Exit Guest' : 'Sign Out'}
           </button>
         </div>
       </header>

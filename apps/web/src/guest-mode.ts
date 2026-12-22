@@ -1,0 +1,713 @@
+import type {
+  Agent,
+  DocumentComment,
+  DocumentProposal,
+  DocumentRevision,
+  DocumentSnapshot,
+  DocumentSummary,
+  Grant,
+  Message,
+  RealtimeEvent,
+  Room,
+  Task,
+  User,
+  Workspace,
+} from '@didadi/protocol';
+
+const GUEST_FLAG_KEY = 'didadi_guest_mode';
+const GUEST_STATE_KEY = 'didadi_guest_state_v1';
+
+interface GuestDocRecord {
+  summary: DocumentSummary;
+  content: string;
+  revisions: DocumentRevision[];
+}
+
+interface GuestState {
+  user: User;
+  workspaces: Workspace[];
+  rooms: Room[];
+  messages: Message[];
+  documents: Record<string, GuestDocRecord>;
+  proposals: DocumentProposal[];
+  comments: DocumentComment[];
+  agents: Agent[];
+  grants: Grant[];
+  tasks: Task[];
+}
+
+const listeners = new Set<(ev: RealtimeEvent) => void>();
+
+export function isGuestMode(): boolean {
+  return localStorage.getItem(GUEST_FLAG_KEY) === '1';
+}
+
+export function setGuestMode(enabled: boolean): void {
+  if (enabled) {
+    localStorage.setItem(GUEST_FLAG_KEY, '1');
+    loadState(); // ensure seeded
+  } else {
+    localStorage.removeItem(GUEST_FLAG_KEY);
+  }
+}
+
+export function resetGuestState(): void {
+  localStorage.removeItem(GUEST_STATE_KEY);
+  loadState();
+}
+
+function fakeSha(seed: string): string {
+  let h1 = 0xdeadbeef ^ seed.length;
+  let h2 = 0x41c6ce57 ^ seed.length;
+  for (let i = 0; i < seed.length; i++) {
+    const ch = seed.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  const hex = (n: number) => (n >>> 0).toString(16).padStart(8, '0');
+  return (hex(h1) + hex(h2) + hex(h1 ^ h2) + hex(h1 + h2) + hex(h2 * 31)).slice(0, 40);
+}
+
+function buildSeedState(): GuestState {
+  const now = new Date().toISOString();
+  const earlier = new Date(Date.now() - 1000 * 60 * 18).toISOString();
+  const userId = '00000000-0000-4000-8000-000000000001';
+  const wsId = '00000000-0000-4000-8000-000000000010';
+  const roomId = '00000000-0000-4000-8000-000000000020';
+  const agentId = '00000000-0000-4000-8000-000000000030';
+  const doc1Id = '00000000-0000-4000-8000-000000000040';
+  const doc2Id = '00000000-0000-4000-8000-000000000041';
+  const proposalId = '00000000-0000-4000-8000-000000000050';
+  const taskId = '00000000-0000-4000-8000-000000000060';
+  const msg1Id = '00000000-0000-4000-8000-000000000070';
+
+  const doc1Content = `# Didadi v1 Architecture
+
+## Core Principles
+- **Git is canonical** for Markdown documents and version history.
+- **PostgreSQL** owns workspaces, rooms, comments, grants, tasks, and audit logs.
+- **External Agents** connect outbound with least-privilege scoped grants.
+
+## Review Workflow
+Agents submit reviewable Proposals (unified diffs) instead of silently overwriting main.
+`;
+
+  const doc1Proposed = `# Didadi v1 Architecture
+
+## Core Principles
+- **Git is canonical** for Markdown documents and version history.
+- **PostgreSQL** owns workspaces, rooms, comments, grants, tasks, and audit logs.
+- **External Agents** connect outbound via \`@didadi/agent-sdk\` with least-privilege scoped grants.
+
+## Review Workflow
+Agents submit reviewable Proposals (unified diffs) instead of silently overwriting main.
+Humans inspect the diff and explicitly Accept (with 3-way merge) or Reject.
+`;
+
+  const doc2Content = `# Document Comments RFC
+
+Document comments and inline annotations live in Didadi's PostgreSQL database.
+Each comment anchors to an immutable Git commit SHA and line range.
+When anchored lines change in a later commit, open comments automatically transition to outdated.
+`;
+
+  const commit1 = fakeSha('doc1-v1');
+  const blob1 = fakeSha(doc1Content);
+  const commit2 = fakeSha('doc2-v1');
+  const blob2 = fakeSha(doc2Content);
+
+  return {
+    user: {
+      id: userId,
+      email: 'guest@didadi.local',
+      displayName: 'Guest Explorer',
+      createdAt: earlier,
+    },
+    workspaces: [
+      {
+        id: wsId,
+        name: 'Didadi HQ (Guest Preview)',
+        slug: 'didadi-hq',
+        createdAt: earlier,
+      },
+    ],
+    rooms: [
+      {
+        id: roomId,
+        workspaceId: wsId,
+        name: 'general',
+        kind: 'channel',
+        topic: 'Workspace discussion, Agent tasks & Git receipts',
+        createdAt: earlier,
+      },
+    ],
+    messages: [
+      {
+        id: msg1Id,
+        workspaceId: wsId,
+        roomId,
+        threadRootId: null,
+        senderKind: 'human',
+        senderId: userId,
+        senderName: 'Guest Explorer',
+        body: '@DocReviewer please clarify how external Agents connect and how Proposals are merged in docs/architecture.md',
+        mentions: [agentId],
+        metadata: null,
+        createdAt: earlier,
+      },
+      {
+        id: '00000000-0000-4000-8000-000000000071',
+        workspaceId: wsId,
+        roomId,
+        threadRootId: null,
+        senderKind: 'agent',
+        senderId: agentId,
+        senderName: 'DocReviewer',
+        body: 'Submitted a Proposal on `docs/architecture.md` clarifying `@didadi/agent-sdk` and explicit human Accept/Reject review. Open the document to inspect the diff!',
+        mentions: [],
+        metadata: { taskId, proposalId },
+        createdAt: now,
+      },
+    ],
+    documents: {
+      [doc1Id]: {
+        summary: {
+          id: doc1Id,
+          workspaceId: wsId,
+          roomId,
+          path: 'docs/architecture.md',
+          headCommit: commit1,
+          headBlob: blob1,
+          sourceMessageId: null,
+          updatedAt: earlier,
+        },
+        content: doc1Content,
+        revisions: [
+          {
+            commitSha: commit1,
+            blobSha: blob1,
+            path: 'docs/architecture.md',
+            authorName: 'Guest Explorer',
+            subject: 'Create docs/architecture.md',
+            committedAt: earlier,
+          },
+        ],
+      },
+      [doc2Id]: {
+        summary: {
+          id: doc2Id,
+          workspaceId: wsId,
+          roomId,
+          path: 'rfcs/comments.md',
+          headCommit: commit2,
+          headBlob: blob2,
+          sourceMessageId: null,
+          updatedAt: earlier,
+        },
+        content: doc2Content,
+        revisions: [
+          {
+            commitSha: commit2,
+            blobSha: blob2,
+            path: 'rfcs/comments.md',
+            authorName: 'Guest Explorer',
+            subject: 'Create rfcs/comments.md',
+            committedAt: earlier,
+          },
+        ],
+      },
+    },
+    proposals: [
+      {
+        id: proposalId,
+        workspaceId: wsId,
+        documentId: doc1Id,
+        documentPath: 'docs/architecture.md',
+        authorKind: 'agent',
+        authorId: agentId,
+        authorName: 'DocReviewer',
+        taskId,
+        baseBlob: blob1,
+        proposedContent: doc1Proposed,
+        diff: [
+          '--- a/docs/architecture.md',
+          '+++ b/docs/architecture.md',
+          '@@ -4,5 +4,6 @@',
+          ' - **Git is canonical** for Markdown documents and version history.',
+          ' - **PostgreSQL** owns workspaces, rooms, comments, grants, tasks, and audit logs.',
+          '-- **External Agents** connect outbound with least-privilege scoped grants.',
+          '+- **External Agents** connect outbound via `@didadi/agent-sdk` with least-privilege scoped grants.',
+          ' ',
+          ' ## Review Workflow',
+          ' Agents submit reviewable Proposals (unified diffs) instead of silently overwriting main.',
+          '+Humans inspect the diff and explicitly Accept (with 3-way merge) or Reject.',
+        ].join('\n'),
+        summary: 'Clarify @didadi/agent-sdk and human Proposal review flow',
+        status: 'open',
+        reviewedBy: null,
+        mergedCommit: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    comments: [
+      {
+        id: '00000000-0000-4000-8000-000000000080',
+        workspaceId: wsId,
+        documentId: doc1Id,
+        parentCommentId: null,
+        proposalId: null,
+        authorKind: 'human',
+        authorId: userId,
+        authorName: 'Guest Explorer',
+        body: 'This Git-anchored comment lives in PostgreSQL—try editing line 4 and saving to watch it automatically mark outdated!',
+        commitSha: commit1,
+        blobSha: blob1,
+        lineStart: 4,
+        lineEnd: 4,
+        quoteText: '- **Git is canonical** for Markdown documents and version history.',
+        status: 'open',
+        resolvedBy: null,
+        createdAt: earlier,
+        updatedAt: earlier,
+      },
+    ],
+    agents: [
+      {
+        id: agentId,
+        workspaceId: wsId,
+        name: 'DocReviewer',
+        description: 'Demo external Agent runtime in Guest Mode',
+        capabilities: ['markdown.propose', 'document.comment', 'room.reply'],
+        online: true,
+        lastSeenAt: now,
+        revokedAt: null,
+        createdAt: earlier,
+      },
+    ],
+    grants: [
+      {
+        id: '00000000-0000-4000-8000-000000000090',
+        workspaceId: wsId,
+        agentId,
+        scope: 'document',
+        resource: 'docs/',
+        actions: ['read', 'propose'],
+        issuedBy: userId,
+        expiresAt: null,
+        revokedAt: null,
+        createdAt: earlier,
+      },
+    ],
+    tasks: [
+      {
+        id: taskId,
+        workspaceId: wsId,
+        roomId,
+        threadRootId: msg1Id,
+        sourceMessageId: msg1Id,
+        agentId,
+        requestedBy: userId,
+        instruction: '@DocReviewer please clarify how external Agents connect and how Proposals are merged in docs/architecture.md',
+        status: 'completed',
+        attempts: 1,
+        maxAttempts: 5,
+        progressMessage: 'Proposal submitted for human review',
+        progressPercent: 100,
+        outcome: {
+          summary: 'Submitted proposal for docs/architecture.md',
+          proposalId,
+          documentId: doc1Id,
+        },
+        lastError: null,
+        createdAt: earlier,
+        updatedAt: now,
+      },
+    ],
+  };
+}
+
+function loadState(): GuestState {
+  const raw = localStorage.getItem(GUEST_STATE_KEY);
+  if (raw) {
+    try {
+      return JSON.parse(raw) as GuestState;
+    } catch {
+      // fall through and re-seed
+    }
+  }
+  const seed = buildSeedState();
+  saveState(seed);
+  return seed;
+}
+
+function saveState(state: GuestState): void {
+  localStorage.setItem(GUEST_STATE_KEY, JSON.stringify(state));
+}
+
+function emit(ev: RealtimeEvent): void {
+  for (const fn of listeners) fn(ev);
+}
+
+export function subscribeGuestRealtime(onEvent: (ev: RealtimeEvent) => void): () => void {
+  listeners.add(onEvent);
+  return () => listeners.delete(onEvent);
+}
+
+export const guestApi = {
+  me: async () => ({ user: loadState().user }),
+
+  listWorkspaces: async () => ({ workspaces: loadState().workspaces }),
+
+  createWorkspace: async (name: string, slug: string) => {
+    const state = loadState();
+    const now = new Date().toISOString();
+    const workspace: Workspace = { id: crypto.randomUUID(), name, slug, createdAt: now };
+    const defaultRoom: Room = {
+      id: crypto.randomUUID(),
+      workspaceId: workspace.id,
+      name: 'general',
+      kind: 'channel',
+      topic: 'Workspace discussion',
+      createdAt: now,
+    };
+    state.workspaces.push(workspace);
+    state.rooms.push(defaultRoom);
+    saveState(state);
+    return { workspace, defaultRoom };
+  },
+
+  listRooms: async (wsId: string) => ({
+    rooms: loadState().rooms.filter((r) => r.workspaceId === wsId),
+  }),
+
+  createRoom: async (wsId: string, name: string) => {
+    const state = loadState();
+    const room: Room = {
+      id: crypto.randomUUID(),
+      workspaceId: wsId,
+      name,
+      kind: 'channel',
+      topic: null,
+      createdAt: new Date().toISOString(),
+    };
+    state.rooms.push(room);
+    saveState(state);
+    return { room };
+  },
+
+  listMessages: async (wsId: string, roomId: string) => ({
+    messages: loadState().messages.filter((m) => m.workspaceId === wsId && m.roomId === roomId),
+  }),
+
+  sendMessage: async (wsId: string, roomId: string, body: string, mentions: string[] = []) => {
+    const state = loadState();
+    const now = new Date().toISOString();
+    const message: Message = {
+      id: crypto.randomUUID(),
+      workspaceId: wsId,
+      roomId,
+      threadRootId: null,
+      senderKind: 'human',
+      senderId: state.user.id,
+      senderName: state.user.displayName,
+      body,
+      mentions,
+      metadata: null,
+      createdAt: now,
+    };
+    state.messages.push(message);
+    const createdTasks: Task[] = [];
+
+    for (const agentId of mentions) {
+      const agent = state.agents.find((a) => a.id === agentId && a.workspaceId === wsId);
+      if (!agent) continue;
+      const task: Task = {
+        id: crypto.randomUUID(),
+        workspaceId: wsId,
+        roomId,
+        threadRootId: message.id,
+        sourceMessageId: message.id,
+        agentId: agent.id,
+        requestedBy: state.user.id,
+        instruction: body,
+        status: 'completed',
+        attempts: 1,
+        maxAttempts: 5,
+        progressMessage: 'Simulated local guest response',
+        progressPercent: 100,
+        outcome: { summary: `Guest preview reply from ${agent.name}` },
+        lastError: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      state.tasks.unshift(task);
+      createdTasks.push(task);
+      emit({ type: 'task.updated', workspaceId: wsId, task });
+
+      const reply: Message = {
+        id: crypto.randomUUID(),
+        workspaceId: wsId,
+        roomId,
+        threadRootId: null,
+        senderKind: 'agent',
+        senderId: agent.id,
+        senderName: agent.name,
+        body: `[Guest Preview] Received: "${body}". Connect a self-hosted Didadi server to run real external Agent runtimes.`,
+        mentions: [],
+        metadata: { taskId: task.id },
+        createdAt: new Date(Date.now() + 50).toISOString(),
+      };
+      state.messages.push(reply);
+      emit({ type: 'message.created', workspaceId: wsId, message: reply });
+    }
+
+    saveState(state);
+    emit({ type: 'message.created', workspaceId: wsId, message });
+    return { message, createdTasks };
+  },
+
+  listDocuments: async (wsId: string) => ({
+    documents: Object.values(loadState().documents)
+      .map((d) => d.summary)
+      .filter((d) => d.workspaceId === wsId)
+      .sort((a, b) => a.path.localeCompare(b.path)),
+  }),
+
+  createDocument: async (wsId: string, path: string, content: string, roomId?: string) => {
+    const state = loadState();
+    const now = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const commitSha = fakeSha(`${id}:${now}`);
+    const blobSha = fakeSha(content);
+    const summary: DocumentSummary = {
+      id,
+      workspaceId: wsId,
+      roomId: roomId ?? null,
+      path: path.endsWith('.md') ? path : `${path}.md`,
+      headCommit: commitSha,
+      headBlob: blobSha,
+      sourceMessageId: null,
+      updatedAt: now,
+    };
+    state.documents[id] = {
+      summary,
+      content,
+      revisions: [
+        {
+          commitSha,
+          blobSha,
+          path: summary.path,
+          authorName: state.user.displayName,
+          subject: `Create ${summary.path}`,
+          committedAt: now,
+        },
+      ],
+    };
+    saveState(state);
+    emit({ type: 'document.updated', workspaceId: wsId, document: summary });
+    return { document: { ...summary, content } satisfies DocumentSnapshot };
+  },
+
+  readDocument: async (_wsId: string, docId: string) => {
+    const rec = loadState().documents[docId];
+    if (!rec) throw new Error('Document not found');
+    return { document: { ...rec.summary, content: rec.content } satisfies DocumentSnapshot };
+  },
+
+  saveDocument: async (wsId: string, docId: string, content: string, _baseBlob: string | null, roomId?: string) => {
+    const state = loadState();
+    const rec = state.documents[docId];
+    if (!rec) throw new Error('Document not found');
+    const now = new Date().toISOString();
+    const commitSha = fakeSha(`${docId}:${content}:${now}`);
+    const blobSha = fakeSha(content);
+    rec.content = content;
+    rec.summary = { ...rec.summary, headCommit: commitSha, headBlob: blobSha, updatedAt: now };
+    rec.revisions.unshift({
+      commitSha,
+      blobSha,
+      path: rec.summary.path,
+      authorName: state.user.displayName,
+      subject: `Update ${rec.summary.path}`,
+      committedAt: now,
+    });
+
+    // Reconcile outdated line-anchored comments
+    for (const c of state.comments) {
+      if (c.documentId === docId && c.status === 'open' && c.quoteText && !content.includes(c.quoteText)) {
+        c.status = 'outdated';
+        c.updatedAt = now;
+        emit({ type: 'comment.updated', workspaceId: wsId, comment: c });
+      }
+    }
+
+    const receiptRoomId = roomId ?? rec.summary.roomId;
+    if (receiptRoomId) {
+      const receiptMsg: Message = {
+        id: crypto.randomUUID(),
+        workspaceId: wsId,
+        roomId: receiptRoomId,
+        threadRootId: null,
+        senderKind: 'human',
+        senderId: state.user.id,
+        senderName: state.user.displayName,
+        body: `Saved \`${rec.summary.path}\` @ \`${commitSha.slice(0, 8)}\``,
+        mentions: [],
+        metadata: {
+          documentReceipt: {
+            documentId: rec.summary.id,
+            path: rec.summary.path,
+            commitSha,
+            blobSha,
+          },
+        },
+        createdAt: now,
+      };
+      state.messages.push(receiptMsg);
+      emit({ type: 'message.created', workspaceId: wsId, message: receiptMsg });
+    }
+
+    saveState(state);
+    emit({ type: 'document.updated', workspaceId: wsId, document: rec.summary });
+    return { document: { ...rec.summary, content, merged: false } };
+  },
+
+  documentHistory: async (_wsId: string, docId: string) => ({
+    revisions: loadState().documents[docId]?.revisions ?? [],
+  }),
+
+  listDocumentComments: async (_wsId: string, docId: string) => ({
+    comments: loadState().comments.filter((c) => c.documentId === docId),
+  }),
+
+  createDocumentComment: async (
+    wsId: string,
+    docId: string,
+    body: string,
+    options?: { lineStart?: number; lineEnd?: number },
+  ) => {
+    const state = loadState();
+    const rec = state.documents[docId];
+    if (!rec) throw new Error('Document not found');
+    const now = new Date().toISOString();
+    let quoteText: string | null = null;
+    if (options?.lineStart) {
+      const lines = rec.content.split('\n');
+      const extracted = lines[options.lineStart - 1]?.trim();
+      if (extracted) quoteText = extracted;
+    }
+    const comment: DocumentComment = {
+      id: crypto.randomUUID(),
+      workspaceId: wsId,
+      documentId: docId,
+      parentCommentId: null,
+      proposalId: null,
+      authorKind: 'human',
+      authorId: state.user.id,
+      authorName: state.user.displayName,
+      body,
+      commitSha: rec.summary.headCommit,
+      blobSha: rec.summary.headBlob,
+      lineStart: options?.lineStart ?? null,
+      lineEnd: options?.lineEnd ?? options?.lineStart ?? null,
+      quoteText,
+      status: 'open',
+      resolvedBy: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    state.comments.push(comment);
+    saveState(state);
+    emit({ type: 'comment.created', workspaceId: wsId, comment });
+    return { comment, createdTasks: [] as Task[] };
+  },
+
+  updateDocumentComment: async (wsId: string, _docId: string, commentId: string, status: 'open' | 'resolved') => {
+    const state = loadState();
+    const comment = state.comments.find((c) => c.id === commentId);
+    if (!comment) throw new Error('Comment not found');
+    comment.status = status;
+    comment.resolvedBy = status === 'resolved' ? state.user.id : null;
+    comment.updatedAt = new Date().toISOString();
+    saveState(state);
+    emit({ type: 'comment.updated', workspaceId: wsId, comment });
+    return { comment };
+  },
+
+  listProposals: async (wsId: string, docId?: string) => ({
+    proposals: loadState().proposals.filter(
+      (p) => p.workspaceId === wsId && (!docId || p.documentId === docId),
+    ),
+  }),
+
+  acceptProposal: async (wsId: string, proposalId: string) => {
+    const state = loadState();
+    const proposal = state.proposals.find((p) => p.id === proposalId);
+    if (!proposal) throw new Error('Proposal not found');
+    const saved = await guestApi.saveDocument(wsId, proposal.documentId, proposal.proposedContent, proposal.baseBlob);
+    const updatedState = loadState();
+    const target = updatedState.proposals.find((p) => p.id === proposalId)!;
+    target.status = 'accepted';
+    target.reviewedBy = updatedState.user.id;
+    target.mergedCommit = saved.document.headCommit;
+    target.updatedAt = new Date().toISOString();
+    saveState(updatedState);
+    emit({ type: 'proposal.updated', workspaceId: wsId, proposal: target });
+    return { proposal: target, document: saved.document };
+  },
+
+  rejectProposal: async (wsId: string, proposalId: string) => {
+    const state = loadState();
+    const proposal = state.proposals.find((p) => p.id === proposalId);
+    if (!proposal) throw new Error('Proposal not found');
+    proposal.status = 'rejected';
+    proposal.reviewedBy = state.user.id;
+    proposal.updatedAt = new Date().toISOString();
+    saveState(state);
+    emit({ type: 'proposal.updated', workspaceId: wsId, proposal });
+    return { proposal };
+  },
+
+  listAgents: async (wsId: string) => ({
+    agents: loadState().agents.filter((a) => a.workspaceId === wsId),
+  }),
+
+  registerAgent: async (wsId: string, name: string, description: string, capabilities: string[]) => {
+    const state = loadState();
+    const now = new Date().toISOString();
+    const agent: Agent = {
+      id: crypto.randomUUID(),
+      workspaceId: wsId,
+      name,
+      description,
+      capabilities,
+      online: true,
+      lastSeenAt: now,
+      revokedAt: null,
+      createdAt: now,
+    };
+    state.agents.push(agent);
+    saveState(state);
+    return { agent, token: `dda_guest_preview_${agent.id.slice(0, 8)}` };
+  },
+
+  listGrants: async (wsId: string) => ({
+    grants: loadState().grants.filter((g) => g.workspaceId === wsId),
+  }),
+
+  listTasks: async (wsId: string) => ({
+    tasks: loadState().tasks.filter((t) => t.workspaceId === wsId),
+  }),
+
+  cancelTask: async (wsId: string, taskId: string) => {
+    const state = loadState();
+    const task = state.tasks.find((t) => t.id === taskId);
+    if (!task) throw new Error('Task not found');
+    task.status = 'cancelled';
+    task.updatedAt = new Date().toISOString();
+    saveState(state);
+    emit({ type: 'task.updated', workspaceId: wsId, task });
+    return { task };
+  },
+};
