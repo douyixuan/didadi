@@ -1,0 +1,51 @@
+name: Slack Notify
+
+on:
+  workflow_dispatch:
+    inputs:
+      message:
+        description: 'Markdown/mrkdwn message to send to Slack'
+        required: true
+        type: string
+      channel:
+        description: 'Optional Slack channel ID override (defaults to SLACK_CHANNEL_ID secret/variable)'
+        required: false
+        type: string
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send message to Slack
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SLACK_CHANNEL_ID: ${{ inputs.channel || secrets.SLACK_CHANNEL_ID || vars.SLACK_CHANNEL_ID }}
+          MESSAGE: ${{ inputs.message }}
+        run: |
+          set -euo pipefail
+          if [ -n "${SLACK_BOT_TOKEN}" ]; then
+            if [ -z "${SLACK_CHANNEL_ID}" ]; then
+              echo "::error::Missing SLACK_CHANNEL_ID (set in Repository Secrets or Variables)"
+              exit 1
+            fi
+            PAYLOAD=$(jq -n --arg channel "$SLACK_CHANNEL_ID" --arg text "$MESSAGE" '{channel: $channel, text: $text}')
+            RESP=$(curl -sS -X POST https://slack.com/api/chat.postMessage \
+              -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" \
+              -H "Content-Type: application/json; charset=utf-8" \
+              --data "$PAYLOAD")
+            OK=$(echo "$RESP" | jq -r '.ok')
+            if [ "$OK" != "true" ]; then
+              ERR=$(echo "$RESP" | jq -r '.error // "unknown_error"')
+              echo "::error::Slack API error: ${ERR}"
+              exit 1
+            fi
+            echo "Posted to Slack channel ${SLACK_CHANNEL_ID}"
+          elif [ -n "${SLACK_WEBHOOK_URL}" ]; then
+            PAYLOAD=$(jq -n --arg text "$MESSAGE" '{text: $text}')
+            curl -fsS -X POST -H 'Content-type: application/json' --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" >/dev/null
+            echo "Posted to Slack via Incoming Webhook"
+          else
+            echo "::error::Neither SLACK_BOT_TOKEN nor SLACK_WEBHOOK_URL is configured in Repository Secrets"
+            exit 1
+          fi
