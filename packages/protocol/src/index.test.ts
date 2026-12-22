@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   CreateWorkspaceInputSchema,
   CreateGrantInputSchema,
+  CreateGitRepoBindingSchema,
+  GitRepoBindingSchema,
   RealtimeEventSchema,
   SearchQuerySchema,
   SearchResultsSchema,
@@ -70,5 +72,39 @@ describe('@didadi/protocol schemas', () => {
       replyToMessageId: '550e8400-e29b-41d4-a716-446655440000',
     });
     expect(input.replyToMessageId).toBe('550e8400-e29b-41d4-a716-446655440000');
+  });
+
+  it('validates external Git repo binding schemas', () => {
+    const valid = CreateGitRepoBindingSchema.safeParse({
+      name: 'didadi-core',
+      remoteUrl: 'https://github.com/douyixuan/didadi.git',
+      provider: 'github',
+      defaultBranch: 'main',
+      authType: 'pat',
+      secretToken: 'ghp_secrettoken12345',
+    });
+    expect(valid.success).toBe(true);
+
+    const invalidUrl = CreateGitRepoBindingSchema.safeParse({
+      name: 'invalid',
+      remoteUrl: 'not-a-url',
+    });
+    expect(invalidUrl.success).toBe(false);
+
+    const binding = GitRepoBindingSchema.parse({
+      id: '550e8400-e29b-41d4-a716-446655440000',
+      workspaceId: '550e8400-e29b-41d4-a716-446655440001',
+      name: 'didadi-core',
+      remoteUrl: 'https://github.com/douyixuan/didadi.git',
+      provider: 'github',
+      defaultBranch: 'main',
+      authType: 'pat',
+      hasSecret: true,
+      createdBy: '550e8400-e29b-41d4-a716-446655440002',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    expect(binding.hasSecret).toBe(true);
+    expect(binding.provider).toBe('github');
   });
 });

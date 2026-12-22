@@ -6,6 +6,7 @@ import {
   CompleteTaskInputSchema,
   CreateDocumentCommentInputSchema,
   CreateDocumentInputSchema,
+  CreateGitRepoBindingSchema,
   CreateGrantInputSchema,
   CreateProposalInputSchema,
   CreateRoomInputSchema,
@@ -460,6 +461,26 @@ export async function createServer(config: ServerConfig): Promise<{
     const user = service.authenticateUser(bearerToken(req));
     return { events: service.listAuditEvents(user, req.params.workspaceId) };
   });
+
+  // --- External Git Repositories ---
+
+  app.get<{ Params: { workspaceId: string } }>(
+    '/api/v1/workspaces/:workspaceId/repos',
+    async (req) => {
+      const user = service.authenticateUser(bearerToken(req));
+      return { repos: service.listGitRepoBindings(user, req.params.workspaceId) };
+    },
+  );
+
+  app.post<{ Params: { workspaceId: string } }>(
+    '/api/v1/workspaces/:workspaceId/repos',
+    async (req, reply) => {
+      const user = service.authenticateUser(bearerToken(req));
+      const input = parseBody(CreateGitRepoBindingSchema, req.body);
+      const repo = service.createGitRepoBinding(user, req.params.workspaceId, input);
+      return reply.status(201).send({ repo });
+    },
+  );
 
   // --- External Agent Runtime Gateway ---
 

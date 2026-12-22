@@ -17,6 +17,7 @@ import type {
   CreateGrantInput,
   CreateProposalInput,
   CreateRoomInput,
+  CreateGitRepoBinding,
   CreateWorkspaceInput,
   DocumentComment,
   DocumentProposal,
@@ -25,6 +26,7 @@ import type {
   DocumentSnapshot,
   DocumentSummary,
   FailTaskInput,
+  GitRepoBinding,
   Grant,
   GrantAction,
   GrantScope,
@@ -92,6 +94,10 @@ interface DocumentOperationRecord {
   merged: boolean;
 }
 
+interface GitRepoBindingRecord extends Omit<GitRepoBinding, 'hasSecret'> {
+  tokenHash?: string;
+}
+
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const AGENT_ONLINE_TTL_MS = 45_000;
 const TASK_LEASE_MS = 60_000;
@@ -131,6 +137,7 @@ export class DidadiService {
   private readonly tasks = new Map<string, TaskRecord>();
   private readonly auditEvents: AuditEvent[] = [];
   private readonly gitStores = new Map<string, GitDocumentStore>();
+  private readonly gitRepoBindings = new Map<string, GitRepoBindingRecord>();
 
   constructor(options: DidadiServiceOptions) {
     this.dataDir = options.dataDir;
@@ -1597,6 +1604,55 @@ export class DidadiService {
       lastError: rec.lastError,
       createdAt: rec.createdAt,
       updatedAt: rec.updatedAt,
+    };
+  }
+
+  createGitRepoBinding(
+    actor: User,
+    workspaceId: string,
+    input: CreateGitRepoBinding,
+  ): GitRepoBinding {
+    this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    const record: GitRepoBindingRecord = {
+      id,
+      workspaceId,
+      name: input.name,
+      remoteUrl: input.remoteUrl,
+      provider: input.provider,
+      defaultBranch: input.defaultBranch,
+      authType: input.authType,
+      tokenHash: input.secretToken ? hashToken(input.secretToken) : undefined,
+      createdBy: actor.id,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.gitRepoBindings.set(id, record);
+    this.recordAudit(workspaceId, 'human', actor.id, 'repo.bind', 'git_repo_binding', id, {
+      name: input.name,
+      remoteUrl: input.remoteUrl,
+      provider: input.provider,
+      defaultBranch: input.defaultBranch,
+      authType: input.authType,
+      hasSecret: Boolean(input.secretToken),
+    });
+    return this.toPublicGitRepoBinding(record);
+  }
+
+  listGitRepoBindings(actor: User, workspaceId: string): GitRepoBinding[] {
+    this.requireHumanMember(actor.id, workspaceId);
+    return [...this.gitRepoBindings.values()]
+      .filter((r) => r.workspaceId === workspaceId)
+      .map((r) => this.toPublicGitRepoBinding(r))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  private toPublicGitRepoBinding(record: GitRepoBindingRecord): GitRepoBinding {
+    const { tokenHash, ...rest } = record;
+    return {
+      ...rest,
+      hasSecret: Boolean(tokenHash),
     };
   }
 

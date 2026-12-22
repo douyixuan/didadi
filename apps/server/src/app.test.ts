@@ -625,4 +625,110 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     );
     expect(crossThread.status).toBe(404);
   });
+
+  it('manages external Git repository bindings with server-side credential isolation', async () => {
+    // 1. Setup workspace with owner (Alice) and member (Bob)
+    const aliceRes = await api<{ token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'alice.repo@example.com', displayName: 'Alice Repo', password: 'password123' },
+    });
+    const aliceToken = aliceRes.data.token;
+
+    const bobRes = await api<{ token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'bob.repo@example.com', displayName: 'Bob Repo', password: 'password123' },
+    });
+    const bobToken = bobRes.data.token;
+
+    const wsRes = await api<{ workspace: { id: string } }>('/api/v1/workspaces', {
+      method: 'POST',
+      token: aliceToken,
+      body: { name: 'Repo Workspace', slug: 'repo-ws' },
+    });
+    const workspaceId = wsRes.data.workspace.id;
+
+    await api(`/api/v1/workspaces/${workspaceId}/members`, {
+      method: 'POST',
+      token: aliceToken,
+      body: { email: 'bob.repo@example.com', role: 'member' },
+    });
+
+    // 2. Member cannot bind external repository (requires owner or admin)
+    const forbiddenBind = await api(`/api/v1/workspaces/${workspaceId}/repos`, {
+      method: 'POST',
+      token: bobToken,
+      body: {
+        name: 'didadi-upstream',
+        remoteUrl: 'https://github.com/douyixuan/didadi.git',
+        provider: 'github',
+        defaultBranch: 'main',
+        authType: 'pat',
+        secretToken: 'ghp_secret_member',
+      },
+    });
+    expect(forbiddenBind.status).toBe(403);
+
+    // 3. Workspace owner binds external repository with PAT secret
+    const createRes = await api<{
+      repo: {
+        id: string;
+        name: string;
+        remoteUrl: string;
+        provider: string;
+        defaultBranch: string;
+        authType: string;
+        hasSecret: boolean;
+        secretToken?: string;
+        tokenHash?: string;
+      };
+    }>(`/api/v1/workspaces/${workspaceId}/repos`, {
+      method: 'POST',
+      token: aliceToken,
+      body: {
+        name: 'didadi-upstream',
+        remoteUrl: 'https://github.com/douyixuan/didadi.git',
+        provider: 'github',
+        defaultBranch: 'main',
+        authType: 'pat',
+        secretToken: 'ghp_super_secret_pat_98765',
+      },
+    });
+    expect(createRes.status).toBe(201);
+    expect(createRes.data.repo.name).toBe('didadi-upstream');
+    expect(createRes.data.repo.remoteUrl).toBe('https://github.com/douyixuan/didadi.git');
+    expect(createRes.data.repo.provider).toBe('github');
+    expect(createRes.data.repo.authType).toBe('pat');
+    expect(createRes.data.repo.hasSecret).toBe(true);
+    expect(createRes.data.repo.secretToken).toBeUndefined();
+    expect(createRes.data.repo.tokenHash).toBeUndefined();
+
+    // 4. Member can list bindings, but secret token is never returned
+    const listRes = await api<{
+      repos: Array<{
+        id: string;
+        name: string;
+        remoteUrl: string;
+        hasSecret: boolean;
+        secretToken?: string;
+        tokenHash?: string;
+      }>;
+    }>(`/api/v1/workspaces/${workspaceId}/repos`, { token: bobToken });
+    expect(listRes.status).toBe(200);
+    expect(listRes.data.repos).toHaveLength(1);
+    expect(listRes.data.repos[0]?.name).toBe('didadi-upstream');
+    expect(listRes.data.repos[0]?.hasSecret).toBe(true);
+    expect(listRes.data.repos[0]?.secretToken).toBeUndefined();
+    expect(listRes.data.repos[0]?.tokenHash).toBeUndefined();
+
+    // 5. Verify audit log tracks binding without exposing secret token
+    const auditRes = await api<{
+      events: Array<{ action: string; targetType: string; details?: Record<string, unknown> }>;
+    }>(`/api/v1/workspaces/${workspaceId}/audit`, { token: aliceToken });
+    expect(auditRes.status).toBe(200);
+    const bindAudit = auditRes.data.events.find((e) => e.action === 'repo.bind');
+    expect(bindAudit).toBeDefined();
+    expect(bindAudit?.details?.hasSecret).toBe(true);
+    expect(bindAudit?.details?.secretToken).toBeUndefined();
+  });
 });
+
