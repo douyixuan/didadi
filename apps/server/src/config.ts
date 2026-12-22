@@ -11,7 +11,10 @@ const EnvSchema = z.object({
   MAX_BODY_SIZE: z.coerce.number().int().positive().default(1048576),
   AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
   AUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60000),
-  ENABLE_RATE_LIMIT: z.preprocess((val) => (val === undefined ? true : val === 'true' || val === true), z.boolean()).default(true),
+  ENABLE_RATE_LIMIT: z
+    .union([z.boolean(), z.enum(['true', 'false'])])
+    .default(true)
+    .transform((val) => (typeof val === 'boolean' ? val : val === 'true')),
 });
 
 export type ServerConfig = {

@@ -65,6 +65,25 @@ export async function createServer(config: ServerConfig): Promise<{
   const rateLimitWindowMs = config.authRateLimitWindowMs ?? 60000;
   const rateLimitEnabled = config.enableRateLimit ?? true;
 
+  // Periodically clean up expired rate-limit entries to prevent memory growth
+  const cleanupTimer = rateLimitEnabled
+    ? setInterval(() => {
+        const now = Date.now();
+        for (const [key, entry] of authRateLimits.entries()) {
+          if (now > entry.resetAt) {
+            authRateLimits.delete(key);
+          }
+        }
+      }, rateLimitWindowMs)
+    : undefined;
+
+  if (cleanupTimer) {
+    cleanupTimer.unref?.();
+    app.addHook('onClose', async () => {
+      clearInterval(cleanupTimer);
+    });
+  }
+
   function enforceAuthRateLimit(req: FastifyRequest, reply: FastifyReply): boolean {
     if (!rateLimitEnabled) return true;
     const ip = req.ip || '127.0.0.1';

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { DidadiAgentClient, DidadiAgentError } from '@didadi/agent-sdk';
 import { createServer } from './app.js';
+import { loadConfig } from './config.js';
 
 describe('Didadi v1 end-to-end vertical slice', () => {
   let dataDir: string;
@@ -430,5 +431,15 @@ describe('Didadi v1 end-to-end vertical slice', () => {
       await limitedApp.close();
       await rm(customDir, { recursive: true, force: true });
     }
+  });
+
+  it('validates ENABLE_RATE_LIMIT strictly and rejects malformed values', () => {
+    expect(loadConfig({ ENABLE_RATE_LIMIT: 'true' }).enableRateLimit).toBe(true);
+    expect(loadConfig({ ENABLE_RATE_LIMIT: 'false' }).enableRateLimit).toBe(false);
+    expect(loadConfig({}).enableRateLimit).toBe(true);
+    // Malformed values must fail to prevent accidental rate-limit disablement
+    expect(() => loadConfig({ ENABLE_RATE_LIMIT: 'yes' as string })).toThrow();
+    expect(() => loadConfig({ ENABLE_RATE_LIMIT: '1' as string })).toThrow();
+    expect(() => loadConfig({ ENABLE_RATE_LIMIT: 'TRUE' as string })).toThrow();
   });
 });
