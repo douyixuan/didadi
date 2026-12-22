@@ -29,6 +29,12 @@ jobs:
               echo "::error::Missing SLACK_CHANNEL_ID (set in Repository Secrets or Variables)"
               exit 1
             fi
+            AUTH=$(curl -sS -X POST https://slack.com/api/auth.test \
+              -H "Authorization: Bearer ${SLACK_BOT_TOKEN}")
+            BOT_USER=$(echo "$AUTH" | jq -r '.user // "unknown"')
+            BOT_ID=$(echo "$AUTH" | jq -r '.user_id // "unknown"')
+            echo "Authenticated Slack bot: ${BOT_USER} (${BOT_ID})"
+
             PAYLOAD=$(jq -n --arg channel "$SLACK_CHANNEL_ID" --arg text "$MESSAGE" '{channel: $channel, text: $text}')
             RESP=$(curl -sS -X POST https://slack.com/api/chat.postMessage \
               -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" \
@@ -37,10 +43,25 @@ jobs:
             OK=$(echo "$RESP" | jq -r '.ok')
             if [ "$OK" != "true" ]; then
               ERR=$(echo "$RESP" | jq -r '.error // "unknown_error"')
-              echo "::error::Slack API error: ${ERR}"
-              exit 1
+              if [ "$ERR" = "not_in_channel" ]; then
+                echo "Bot ${BOT_USER} not in ${SLACK_CHANNEL_ID}, attempting conversations.join..."
+                curl -sS -X POST https://slack.com/api/conversations.join \
+                  -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" \
+                  -H "Content-Type: application/json; charset=utf-8" \
+                  --data "$(jq -n --arg channel "$SLACK_CHANNEL_ID" '{channel: $channel}')" >/dev/null || true
+                RESP=$(curl -sS -X POST https://slack.com/api/chat.postMessage \
+                  -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" \
+                  -H "Content-Type: application/json; charset=utf-8" \
+                  --data "$PAYLOAD")
+                OK=$(echo "$RESP" | jq -r '.ok')
+                ERR=$(echo "$RESP" | jq -r '.error // "unknown_error"')
+              fi
+              if [ "$OK" != "true" ]; then
+                echo "::error::Slack API error (${BOT_USER} -> ${SLACK_CHANNEL_ID}): ${ERR}"
+                exit 1
+              fi
             fi
-            echo "Posted to Slack channel ${SLACK_CHANNEL_ID}"
+            echo "Posted to Slack channel ${SLACK_CHANNEL_ID} as ${BOT_USER}"
           elif [ -n "${SLACK_WEBHOOK_URL}" ]; then
             PAYLOAD=$(jq -n --arg text "$MESSAGE" '{text: $text}')
             curl -fsS -X POST -H 'Content-type: application/json' --data "$PAYLOAD" "$SLACK_WEBHOOK_URL" >/dev/null
