@@ -398,3 +398,47 @@ export const RealtimeEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('agent.presence'), workspaceId: z.string().uuid(), agentId: z.string().uuid(), online: z.boolean() }),
 ]);
 export type RealtimeEvent = z.infer<typeof RealtimeEventSchema>;
+
+// --- Search ---
+
+export const SearchScopeSchema = z.enum(['all', 'messages', 'documents']);
+export type SearchScope = z.infer<typeof SearchScopeSchema>;
+
+export const SearchQuerySchema = z.object({
+  q: z.string().trim().min(1).max(200),
+  scope: SearchScopeSchema.default('all'),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+});
+export type SearchQuery = z.infer<typeof SearchQuerySchema>;
+
+export const MessageSearchResultSchema = z.object({
+  type: z.literal('message'),
+  roomId: z.string().uuid(),
+  messageId: z.string().uuid(),
+  senderName: z.string(),
+  body: z.string(),
+  snippet: z.string(),
+  createdAt: z.string().datetime(),
+});
+export type MessageSearchResult = z.infer<typeof MessageSearchResultSchema>;
+
+export const DocumentSearchResultSchema = z.object({
+  type: z.literal('document'),
+  documentId: z.string().uuid(),
+  path: z.string(),
+  commitSha: z.string(),
+  lineNumber: z.number().int().positive().nullable(),
+  snippet: z.string(),
+  updatedAt: z.string().datetime(),
+});
+export type DocumentSearchResult = z.infer<typeof DocumentSearchResultSchema>;
+
+export const SearchResultsSchema = z.object({
+  query: z.string(),
+  scope: SearchScopeSchema,
+  total: z.number().int().nonnegative(),
+  messages: z.array(MessageSearchResultSchema),
+  documents: z.array(DocumentSearchResultSchema),
+});
+export type SearchResults = z.infer<typeof SearchResultsSchema>;
+

@@ -21,6 +21,7 @@ import type {
   DocumentComment,
   DocumentProposal,
   DocumentRevision,
+  DocumentSearchResult,
   DocumentSnapshot,
   DocumentSummary,
   FailTaskInput,
@@ -31,12 +32,15 @@ import type {
   MemberKind,
   Message,
   MessageMetadata,
+  MessageSearchResult,
   MoveDocumentInput,
   RegisterAgentInput,
   RegisterInput,
   ReportTaskProgressInput,
   Room,
   SaveDocumentInput,
+  SearchQuery,
+  SearchResults,
   SendMessageInput,
   Task,
   UpdateDocumentCommentInput,
@@ -661,6 +665,124 @@ export class DidadiService {
     this.hub.publish({ type: 'proposal.updated', workspaceId, proposal: updated });
     this.recordAudit(workspaceId, 'human', actor.id, 'proposal.reject', 'proposal', proposal.id, {});
     return updated;
+  }
+
+  // --- Full-Text Search across Messages & Git Documents ---
+
+  async search(
+    actor: User,
+    workspaceId: string,
+    query: SearchQuery,
+  ): Promise<SearchResults> {
+    this.requireHumanMember(actor.id, workspaceId);
+    const needle = query.q.trim().toLowerCase();
+    const scope = query.scope;
+    const limit = query.limit;
+
+    const matchingMessages: MessageSearchResult[] = [];
+    const matchingDocuments: DocumentSearchResult[] = [];
+
+    if (needle.length === 0) {
+      return {
+        query: query.q,
+        scope,
+        total: 0,
+        messages: [],
+        documents: [],
+      };
+    }
+
+    if (scope === 'all' || scope === 'messages') {
+      const msgs = [...this.messages.values()]
+        .filter((m) => m.workspaceId === workspaceId && m.body.toLowerCase().includes(needle))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+      for (const m of msgs) {
+        const body = m.body;
+        const lower = body.toLowerCase();
+        const matchIdx = lower.indexOf(needle);
+        const start = Math.max(0, matchIdx - 30);
+        const end = Math.min(body.length, matchIdx + needle.length + 50);
+        let snippet = body.slice(start, end).trim();
+        if (start > 0) snippet = '...' + snippet;
+        if (end < body.length) snippet = snippet + '...';
+
+        matchingMessages.push({
+          type: 'message',
+          roomId: m.roomId,
+          messageId: m.id,
+          senderName: m.senderName,
+          body: m.body,
+          snippet: snippet || body.slice(0, 80),
+          createdAt: m.createdAt,
+        });
+        if (matchingMessages.length >= limit) break;
+      }
+    }
+
+    if (scope === 'all' || scope === 'documents') {
+      const docs = [...this.documents.values()]
+        .filter((d) => d.workspaceId === workspaceId)
+        .sort((a, b) => a.path.localeCompare(b.path));
+
+      const git = this.getGitStore(workspaceId);
+
+      for (const doc of docs) {
+        try {
+          const snap = await git.read(doc.path);
+          const content = snap.content;
+          const lowerContent = content.toLowerCase();
+          const lowerPath = doc.path.toLowerCase();
+
+          if (lowerContent.includes(needle)) {
+            const lines = content.split('\n');
+            let matchedLineNumber: number | null = null;
+            let matchedSnippet = '';
+
+            for (let i = 0; i < lines.length; i++) {
+              const line = lines[i];
+              if (line !== undefined && line.toLowerCase().includes(needle)) {
+                matchedLineNumber = i + 1;
+                matchedSnippet = line.trim();
+                break;
+              }
+            }
+
+            matchingDocuments.push({
+              type: 'document',
+              documentId: doc.id,
+              path: doc.path,
+              commitSha: snap.commitSha,
+              lineNumber: matchedLineNumber,
+              snippet: matchedSnippet || content.slice(0, 100),
+              updatedAt: doc.updatedAt,
+            });
+          } else if (lowerPath.includes(needle)) {
+            matchingDocuments.push({
+              type: 'document',
+              documentId: doc.id,
+              path: doc.path,
+              commitSha: snap.commitSha,
+              lineNumber: null,
+              snippet: doc.path,
+              updatedAt: doc.updatedAt,
+            });
+          }
+        } catch {
+          // ignore git read errors on missing blobs or documents
+        }
+
+        if (matchingDocuments.length >= limit) break;
+      }
+    }
+
+    return {
+      query: query.q,
+      scope,
+      total: matchingMessages.length + matchingDocuments.length,
+      messages: matchingMessages,
+      documents: matchingDocuments,
+    };
   }
 
   // --- Document Comments (PostgreSQL-stored, Git-anchored) ---
