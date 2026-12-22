@@ -13,6 +13,15 @@ import type {
   User,
   Workspace,
 } from '@didadi/protocol';
+import {
+  guestApi,
+  isGuestMode,
+  resetGuestState,
+  setGuestMode,
+  subscribeGuestRealtime,
+} from './guest-mode.js';
+
+export { isGuestMode, resetGuestState, setGuestMode };
 
 const TOKEN_KEY = 'didadi_session_token';
 
@@ -35,7 +44,10 @@ export class ApiError extends Error {
   }
 }
 
-async function req<T>(path: string, options: { method?: string; body?: unknown; token?: string | null } = {}): Promise<T> {
+async function req<T>(
+  path: string,
+  options: { method?: string; body?: unknown; token?: string | null } = {},
+): Promise<T> {
   const token = options.token !== undefined ? options.token : getStoredToken();
   const res = await fetch(path, {
     method: options.method ?? 'GET',
@@ -71,110 +83,202 @@ export const api = {
       token: null,
     }),
 
-  logout: () => req<{ ok: true }>('/api/v1/auth/logout', { method: 'POST', body: {} }),
-  me: () => req<{ user: User }>('/api/v1/auth/me'),
+  logout: async () => {
+    if (isGuestMode()) {
+      setGuestMode(false);
+      return { ok: true as const };
+    }
+    return req<{ ok: true }>('/api/v1/auth/logout', { method: 'POST', body: {} });
+  },
 
-  listWorkspaces: () => req<{ workspaces: Workspace[] }>('/api/v1/workspaces'),
+  me: () => (isGuestMode() ? guestApi.me() : req<{ user: User }>('/api/v1/auth/me')),
+
+  listWorkspaces: () =>
+    isGuestMode()
+      ? guestApi.listWorkspaces()
+      : req<{ workspaces: Workspace[] }>('/api/v1/workspaces'),
+
   createWorkspace: (name: string, slug: string) =>
-    req<{ workspace: Workspace; defaultRoom: Room }>('/api/v1/workspaces', {
-      method: 'POST',
-      body: { name, slug },
-    }),
+    isGuestMode()
+      ? guestApi.createWorkspace(name, slug)
+      : req<{ workspace: Workspace; defaultRoom: Room }>('/api/v1/workspaces', {
+          method: 'POST',
+          body: { name, slug },
+        }),
 
-  listRooms: (wsId: string) => req<{ rooms: Room[] }>(`/api/v1/workspaces/${wsId}/rooms`),
+  listRooms: (wsId: string) =>
+    isGuestMode()
+      ? guestApi.listRooms(wsId)
+      : req<{ rooms: Room[] }>(`/api/v1/workspaces/${wsId}/rooms`),
+
   createRoom: (wsId: string, name: string) =>
-    req<{ room: Room }>(`/api/v1/workspaces/${wsId}/rooms`, {
-      method: 'POST',
-      body: { name, kind: 'channel' },
-    }),
+    isGuestMode()
+      ? guestApi.createRoom(wsId, name)
+      : req<{ room: Room }>(`/api/v1/workspaces/${wsId}/rooms`, {
+          method: 'POST',
+          body: { name, kind: 'channel' },
+        }),
 
   listMessages: (wsId: string, roomId: string) =>
-    req<{ messages: Message[] }>(`/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`),
-  sendMessage: (wsId: string, roomId: string, body: string, mentions: string[] = []) =>
-    req<{ message: Message; createdTasks: Task[] }>(`/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`, {
-      method: 'POST',
-      body: { body, mentions },
-    }),
+    isGuestMode()
+      ? guestApi.listMessages(wsId, roomId)
+      : req<{ messages: Message[] }>(`/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`),
 
-  listDocuments: (wsId: string) => req<{ documents: DocumentSummary[] }>(`/api/v1/workspaces/${wsId}/documents`),
+  sendMessage: (wsId: string, roomId: string, body: string, mentions: string[] = []) =>
+    isGuestMode()
+      ? guestApi.sendMessage(wsId, roomId, body, mentions)
+      : req<{ message: Message; createdTasks: Task[] }>(
+          `/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`,
+          { method: 'POST', body: { body, mentions } },
+        ),
+
+  listDocuments: (wsId: string) =>
+    isGuestMode()
+      ? guestApi.listDocuments(wsId)
+      : req<{ documents: DocumentSummary[] }>(`/api/v1/workspaces/${wsId}/documents`),
+
   createDocument: (wsId: string, path: string, content: string, roomId?: string) =>
-    req<{ document: DocumentSnapshot }>(`/api/v1/workspaces/${wsId}/documents`, {
-      method: 'POST',
-      body: { path, content, roomId: roomId ?? null, operationId: crypto.randomUUID() },
-    }),
+    isGuestMode()
+      ? guestApi.createDocument(wsId, path, content, roomId)
+      : req<{ document: DocumentSnapshot }>(`/api/v1/workspaces/${wsId}/documents`, {
+          method: 'POST',
+          body: { path, content, roomId: roomId ?? null, operationId: crypto.randomUUID() },
+        }),
+
   readDocument: (wsId: string, docId: string, commit?: string) =>
-    req<{ document: DocumentSnapshot }>(
-      `/api/v1/workspaces/${wsId}/documents/${docId}${commit ? `?commit=${encodeURIComponent(commit)}` : ''}`,
-    ),
-  saveDocument: (wsId: string, docId: string, content: string, baseBlob: string | null, roomId?: string) =>
-    req<{ document: DocumentSnapshot & { merged: boolean } }>(`/api/v1/workspaces/${wsId}/documents/${docId}`, {
-      method: 'PUT',
-      body: { content, baseBlob, roomId: roomId ?? null, operationId: crypto.randomUUID() },
-    }),
+    isGuestMode()
+      ? guestApi.readDocument(wsId, docId)
+      : req<{ document: DocumentSnapshot }>(
+          `/api/v1/workspaces/${wsId}/documents/${docId}${commit ? `?commit=${encodeURIComponent(commit)}` : ''}`,
+        ),
+
+  saveDocument: (
+    wsId: string,
+    docId: string,
+    content: string,
+    baseBlob: string | null,
+    roomId?: string,
+  ) =>
+    isGuestMode()
+      ? guestApi.saveDocument(wsId, docId, content, baseBlob, roomId)
+      : req<{ document: DocumentSnapshot & { merged: boolean } }>(
+          `/api/v1/workspaces/${wsId}/documents/${docId}`,
+          {
+            method: 'PUT',
+            body: { content, baseBlob, roomId: roomId ?? null, operationId: crypto.randomUUID() },
+          },
+        ),
+
   documentHistory: (wsId: string, docId: string) =>
-    req<{ revisions: DocumentRevision[] }>(`/api/v1/workspaces/${wsId}/documents/${docId}/history`),
+    isGuestMode()
+      ? guestApi.documentHistory(wsId, docId)
+      : req<{ revisions: DocumentRevision[] }>(
+          `/api/v1/workspaces/${wsId}/documents/${docId}/history`,
+        ),
 
   listDocumentComments: (wsId: string, docId: string) =>
-    req<{ comments: DocumentComment[] }>(`/api/v1/workspaces/${wsId}/documents/${docId}/comments`),
+    isGuestMode()
+      ? guestApi.listDocumentComments(wsId, docId)
+      : req<{ comments: DocumentComment[] }>(
+          `/api/v1/workspaces/${wsId}/documents/${docId}/comments`,
+        ),
+
   createDocumentComment: (
     wsId: string,
     docId: string,
     body: string,
     options?: { lineStart?: number; lineEnd?: number; mentions?: string[] },
   ) =>
-    req<{ comment: DocumentComment; createdTasks: Task[] }>(
-      `/api/v1/workspaces/${wsId}/documents/${docId}/comments`,
-      {
-        method: 'POST',
-        body: {
-          body,
-          lineStart: options?.lineStart ?? null,
-          lineEnd: options?.lineEnd ?? null,
-          mentions: options?.mentions ?? [],
-        },
-      },
-    ),
-  updateDocumentComment: (wsId: string, docId: string, commentId: string, status: 'open' | 'resolved') =>
-    req<{ comment: DocumentComment }>(
-      `/api/v1/workspaces/${wsId}/documents/${docId}/comments/${commentId}`,
-      { method: 'PATCH', body: { status } },
-    ),
+    isGuestMode()
+      ? guestApi.createDocumentComment(wsId, docId, body, options)
+      : req<{ comment: DocumentComment; createdTasks: Task[] }>(
+          `/api/v1/workspaces/${wsId}/documents/${docId}/comments`,
+          {
+            method: 'POST',
+            body: {
+              body,
+              lineStart: options?.lineStart ?? null,
+              lineEnd: options?.lineEnd ?? null,
+              mentions: options?.mentions ?? [],
+            },
+          },
+        ),
+
+  updateDocumentComment: (
+    wsId: string,
+    docId: string,
+    commentId: string,
+    status: 'open' | 'resolved',
+  ) =>
+    isGuestMode()
+      ? guestApi.updateDocumentComment(wsId, docId, commentId, status)
+      : req<{ comment: DocumentComment }>(
+          `/api/v1/workspaces/${wsId}/documents/${docId}/comments/${commentId}`,
+          { method: 'PATCH', body: { status } },
+        ),
 
   listProposals: (wsId: string, docId?: string) =>
-    req<{ proposals: DocumentProposal[] }>(
-      `/api/v1/workspaces/${wsId}/proposals${docId ? `?documentId=${encodeURIComponent(docId)}` : ''}`,
-    ),
+    isGuestMode()
+      ? guestApi.listProposals(wsId, docId)
+      : req<{ proposals: DocumentProposal[] }>(
+          `/api/v1/workspaces/${wsId}/proposals${docId ? `?documentId=${encodeURIComponent(docId)}` : ''}`,
+        ),
+
   acceptProposal: (wsId: string, proposalId: string) =>
-    req<{ proposal: DocumentProposal; document: DocumentSnapshot }>(
-      `/api/v1/workspaces/${wsId}/proposals/${proposalId}/accept`,
-      { method: 'POST', body: {} },
-    ),
+    isGuestMode()
+      ? guestApi.acceptProposal(wsId, proposalId)
+      : req<{ proposal: DocumentProposal; document: DocumentSnapshot }>(
+          `/api/v1/workspaces/${wsId}/proposals/${proposalId}/accept`,
+          { method: 'POST', body: {} },
+        ),
+
   rejectProposal: (wsId: string, proposalId: string) =>
-    req<{ proposal: DocumentProposal }>(`/api/v1/workspaces/${wsId}/proposals/${proposalId}/reject`, {
-      method: 'POST',
-      body: {},
-    }),
+    isGuestMode()
+      ? guestApi.rejectProposal(wsId, proposalId)
+      : req<{ proposal: DocumentProposal }>(
+          `/api/v1/workspaces/${wsId}/proposals/${proposalId}/reject`,
+          { method: 'POST', body: {} },
+        ),
 
-  listAgents: (wsId: string) => req<{ agents: Agent[] }>(`/api/v1/workspaces/${wsId}/agents`),
+  listAgents: (wsId: string) =>
+    isGuestMode()
+      ? guestApi.listAgents(wsId)
+      : req<{ agents: Agent[] }>(`/api/v1/workspaces/${wsId}/agents`),
+
   registerAgent: (wsId: string, name: string, description: string, capabilities: string[]) =>
-    req<{ agent: Agent; token: string }>(`/api/v1/workspaces/${wsId}/agents`, {
-      method: 'POST',
-      body: { name, description, capabilities },
-    }),
+    isGuestMode()
+      ? guestApi.registerAgent(wsId, name, description, capabilities)
+      : req<{ agent: Agent; token: string }>(`/api/v1/workspaces/${wsId}/agents`, {
+          method: 'POST',
+          body: { name, description, capabilities },
+        }),
 
-  listGrants: (wsId: string) => req<{ grants: Grant[] }>(`/api/v1/workspaces/${wsId}/grants`),
-  listTasks: (wsId: string) => req<{ tasks: Task[] }>(`/api/v1/workspaces/${wsId}/tasks`),
+  listGrants: (wsId: string) =>
+    isGuestMode()
+      ? guestApi.listGrants(wsId)
+      : req<{ grants: Grant[] }>(`/api/v1/workspaces/${wsId}/grants`),
+
+  listTasks: (wsId: string) =>
+    isGuestMode()
+      ? guestApi.listTasks(wsId)
+      : req<{ tasks: Task[] }>(`/api/v1/workspaces/${wsId}/tasks`),
+
   cancelTask: (wsId: string, taskId: string) =>
-    req<{ task: Task }>(`/api/v1/workspaces/${wsId}/tasks/${taskId}/cancel`, {
-      method: 'POST',
-      body: {},
-    }),
+    isGuestMode()
+      ? guestApi.cancelTask(wsId, taskId)
+      : req<{ task: Task }>(`/api/v1/workspaces/${wsId}/tasks/${taskId}/cancel`, {
+          method: 'POST',
+          body: {},
+        }),
 };
 
 export function connectRealtime(
   workspaceId: string,
   onEvent: (event: RealtimeEvent) => void,
 ): () => void {
+  if (isGuestMode()) {
+    return subscribeGuestRealtime(onEvent);
+  }
   const token = getStoredToken();
   if (!token) return () => {};
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
