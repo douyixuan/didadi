@@ -9,6 +9,8 @@ import type {
   Message,
   RealtimeEvent,
   Room,
+  RoomReadMarker,
+  RoomUnreadSummary,
   Task,
   User,
   Workspace,
@@ -154,6 +156,19 @@ export const api = {
             },
           },
         ),
+
+  markRoomRead: (wsId: string, roomId: string, messageId?: string) =>
+    isGuestMode()
+      ? guestApi.markRoomRead(wsId, roomId, messageId)
+      : req<{ marker: RoomReadMarker }>(`/api/v1/workspaces/${wsId}/rooms/${roomId}/read`, {
+          method: 'POST',
+          body: messageId ? { messageId } : {},
+        }),
+
+  getUnreadSummaries: (wsId: string) =>
+    isGuestMode()
+      ? guestApi.getUnreadSummaries(wsId)
+      : req<{ unread: RoomUnreadSummary[] }>(`/api/v1/workspaces/${wsId}/unread`),
 
   listDocuments: (wsId: string) =>
     isGuestMode()

@@ -306,3 +306,26 @@ export const gitRepoBindings = pgTable(
   },
   (t) => [index('git_repos_workspace_idx').on(t.workspaceId)],
 );
+
+export const roomReadMarkers = pgTable(
+  'room_read_markers',
+  {
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    roomId: uuid('room_id')
+      .notNull()
+      .references(() => rooms.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    lastReadMessageId: uuid('last_read_message_id').references(() => messages.id, {
+      onDelete: 'set null',
+    }),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('room_read_markers_user_room_idx').on(t.workspaceId, t.roomId, t.userId),
+    index('room_read_markers_room_idx').on(t.roomId),
+  ],
+);

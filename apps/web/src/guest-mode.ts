@@ -9,6 +9,8 @@ import type {
   Message,
   RealtimeEvent,
   Room,
+  RoomReadMarker,
+  RoomUnreadSummary,
   Task,
   User,
   Workspace,
@@ -34,6 +36,7 @@ interface GuestState {
   agents: Agent[];
   grants: Grant[];
   tasks: Task[];
+  readMarkers?: Record<string, string>;
 }
 
 const listeners = new Set<(ev: RealtimeEvent) => void>();
@@ -479,6 +482,67 @@ export const guestApi = {
     saveState(state);
     emit({ type: 'message.created', workspaceId: wsId, message });
     return { message, createdTasks };
+  },
+
+  markRoomRead: async (
+    wsId: string,
+    roomId: string,
+    messageId?: string,
+  ): Promise<{ marker: RoomReadMarker }> => {
+    const state = loadState();
+    if (!state.readMarkers) state.readMarkers = {};
+    const key = `${wsId}:${roomId}`;
+    let targetMessageId = messageId ?? null;
+    if (!targetMessageId) {
+      const roomMsgs = state.messages
+        .filter((m) => m.workspaceId === wsId && m.roomId === roomId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      targetMessageId = roomMsgs[0]?.id ?? null;
+    }
+    if (targetMessageId) {
+      state.readMarkers[key] = targetMessageId;
+    }
+    saveState(state);
+    return {
+      marker: {
+        workspaceId: wsId,
+        roomId,
+        userId: state.user.id,
+        lastReadMessageId: targetMessageId,
+        unreadCount: 0,
+        updatedAt: new Date().toISOString(),
+      },
+    };
+  },
+
+  getUnreadSummaries: async (wsId: string): Promise<{ unread: RoomUnreadSummary[] }> => {
+    const state = loadState();
+    const readMarkers = state.readMarkers ?? {};
+    const rooms = state.rooms.filter((r) => r.workspaceId === wsId);
+    const unread: RoomUnreadSummary[] = rooms.map((r) => {
+      const key = `${wsId}:${r.id}`;
+      const lastReadId = readMarkers[key];
+      const roomMsgs = state.messages.filter((m) => m.workspaceId === wsId && m.roomId === r.id);
+      let count = 0;
+      if (!lastReadId) {
+        count = roomMsgs.filter((m) => m.senderId !== state.user.id).length;
+      } else {
+        const readMsg = roomMsgs.find((m) => m.id === lastReadId);
+        if (readMsg) {
+          count = roomMsgs.filter(
+            (m) => m.createdAt > readMsg.createdAt && m.senderId !== state.user.id,
+          ).length;
+        } else {
+          count = roomMsgs.filter((m) => m.senderId !== state.user.id).length;
+        }
+      }
+      return {
+        roomId: r.id,
+        unreadCount: count,
+        lastReadMessageId: lastReadId ?? null,
+      };
+    });
+    return { unread };
   },
 
   listDocuments: async (wsId: string) => ({
