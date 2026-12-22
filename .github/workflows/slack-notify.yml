@@ -21,6 +21,7 @@ jobs:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           SLACK_CHANNEL_ID: ${{ inputs.channel || secrets.SLACK_CHANNEL_ID || vars.SLACK_CHANNEL_ID }}
+          SLACK_DOT_USER_ID: ${{ secrets.SLACK_DOT_USER_ID || vars.SLACK_DOT_USER_ID }}
           MESSAGE: ${{ inputs.message }}
         run: |
           set -euo pipefail
@@ -35,7 +36,33 @@ jobs:
             BOT_ID=$(echo "$AUTH" | jq -r '.user_id // "unknown"')
             echo "Authenticated Slack bot: ${BOT_USER} (${BOT_ID})"
 
-            PAYLOAD=$(jq -n --arg channel "$SLACK_CHANNEL_ID" --arg text "$MESSAGE" '{channel: $channel, text: $text}')
+            DOT_ID="${SLACK_DOT_USER_ID:-}"
+            if [ -z "$DOT_ID" ] && echo "$MESSAGE" | grep -q '@uptoskycola-dot'; then
+              USERS=$(curl -sS -X GET "https://slack.com/api/users.list?limit=200" \
+                -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" || true)
+              DOT_ID=$(echo "$USERS" | jq -r '
+                .members[]?
+                | select(
+                    .name == "uptoskycola-dot"
+                    or .profile.display_name == "uptoskycola-dot"
+                    or .profile.real_name == "uptoskycola-dot"
+                  )
+                | .id
+              ' | head -n 1 || true)
+              if [ -n "$DOT_ID" ]; then
+                echo "Resolved @uptoskycola-dot -> ${DOT_ID}"
+              fi
+            fi
+
+            FINAL_MESSAGE="$MESSAGE"
+            if [ -n "$DOT_ID" ]; then
+              FINAL_MESSAGE="${FINAL_MESSAGE//@uptoskycola-dot/<@${DOT_ID}>}"
+            fi
+
+            PAYLOAD=$(jq -n \
+              --arg channel "$SLACK_CHANNEL_ID" \
+              --arg text "$FINAL_MESSAGE" \
+              '{channel: $channel, text: $text, link_names: true}')
             RESP=$(curl -sS -X POST https://slack.com/api/chat.postMessage \
               -H "Authorization: Bearer ${SLACK_BOT_TOKEN}" \
               -H "Content-Type: application/json; charset=utf-8" \
