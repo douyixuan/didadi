@@ -284,3 +284,25 @@ export const auditEvents = pgTable(
   },
   (t) => [index('audit_workspace_created_idx').on(t.workspaceId, t.createdAt)],
 );
+
+export const gitRepoBindings = pgTable(
+  'git_repo_bindings',
+  {
+    id: uuid('id').primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    remoteUrl: text('remote_url').notNull(),
+    provider: text('provider').$type<'github' | 'gitlab' | 'generic'>().notNull().default('generic'),
+    defaultBranch: text('default_branch').notNull().default('main'),
+    authType: text('auth_type').$type<'none' | 'pat' | 'oauth'>().notNull().default('none'),
+    tokenHash: text('token_hash'),
+    createdBy: uuid('created_by')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('git_repos_workspace_idx').on(t.workspaceId)],
+);

@@ -316,6 +316,33 @@ export const GrantSchema = z.object({
 });
 export type Grant = z.infer<typeof GrantSchema>;
 
+// --- External Git Repositories ---
+
+export const CreateGitRepoBindingSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  remoteUrl: z.string().trim().url(),
+  provider: z.enum(['github', 'gitlab', 'generic']).default('generic'),
+  defaultBranch: z.string().trim().min(1).max(100).default('main'),
+  authType: z.enum(['none', 'pat', 'oauth']).default('none'),
+  secretToken: z.string().min(1).max(500).optional(),
+});
+export type CreateGitRepoBinding = z.infer<typeof CreateGitRepoBindingSchema>;
+
+export const GitRepoBindingSchema = z.object({
+  id: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  name: z.string(),
+  remoteUrl: z.string().url(),
+  provider: z.enum(['github', 'gitlab', 'generic']),
+  defaultBranch: z.string(),
+  authType: z.enum(['none', 'pat', 'oauth']),
+  hasSecret: z.boolean(),
+  createdBy: z.string().uuid(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type GitRepoBinding = z.infer<typeof GitRepoBindingSchema>;
+
 export const TaskOutcomeSchema = z.object({
   summary: z.string().max(4000),
   proposalId: z.string().uuid().optional(),
