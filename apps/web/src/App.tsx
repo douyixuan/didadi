@@ -1,13 +1,19 @@
 import { useEffect, useState } from 'react';
 import {
+  ArrowLeft,
   Bot,
   Check,
+  Eye,
   FileText,
+  FolderInput,
   GitCommitHorizontal,
+  GitCompare,
   GitPullRequest,
   Hash,
+  History,
   LogOut,
   MessageSquare,
+  Pencil,
   Plus,
   Quote,
   Save,
@@ -38,6 +44,7 @@ import {
   setStoredToken,
 } from './api.js';
 import { clearDraft, loadDraft, saveDraft, type DocumentDraft } from './drafts.js';
+import { computeLineDiff, type DiffLine } from './diff.js';
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -78,6 +85,14 @@ export function App() {
   const [threadReplyText, setThreadReplyText] = useState('');
   const [threadReplies, setThreadReplies] = useState<Message[]>([]);
   const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
+  const [isMoveModalOpen, setIsMoveModalOpen] = useState(false);
+  const [moveNewPath, setMoveNewPath] = useState("");
+  const [moveError, setMoveError] = useState<string | null>(null);
+  const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
+  const [previewRevision, setPreviewRevision] = useState<DocumentRevision | null>(null);
+  const [previewContent, setPreviewContent] = useState<string | null>(null);
+  const [stashedDraft, setStashedDraft] = useState<string | null>(null);
+  const [showDiff, setShowDiff] = useState(false);
 
   useEffect(() => {
     if (!getStoredToken() && !isGuestMode()) return;
@@ -260,6 +275,10 @@ export function App() {
     setHistory(revisions);
     setComments(docComments);
     setConflictDetails(null);
+    setPreviewRevision(null);
+    setPreviewContent(null);
+    setShowDiff(false);
+    setStashedDraft(null);
 
     const savedDraft = user ? loadDraft(user.id, wsId, doc.id) : null;
     if (savedDraft && savedDraft.content !== document.content) {
@@ -289,6 +308,51 @@ export function App() {
     });
     setNewComment('');
     setCommentLine('');
+  }
+
+  async function handleMoveDocument() {
+    if (!activeWs || !activeDoc || previewRevision) return;
+    const targetPath = moveNewPath.trim();
+    if (!targetPath || targetPath === activeDoc.path) return;
+    try {
+      const { document: moved } = await api.moveDocument(activeWs.id, activeDoc.id, targetPath);
+      setActiveDoc(moved);
+      setDocuments((prev) =>
+        prev.map((d) => (d.id === moved.id ? { ...d, path: moved.path, headCommit: moved.headCommit, headBlob: moved.headBlob } : d)),
+      );
+      const { revisions } = await api.documentHistory(activeWs.id, activeDoc.id);
+      setHistory(revisions);
+      setIsMoveModalOpen(false);
+      setMoveError(null);
+      setStatusNotice(`Moved document to ${moved.path}`);
+    } catch (err) {
+      setMoveError(err instanceof Error ? err.message : "Failed to move document");
+    }
+  }
+
+  async function handlePreviewCommit(rev: DocumentRevision) {
+    if (!activeWs || !activeDoc) return;
+    try {
+      if (!previewRevision) {
+        setStashedDraft(draft);
+      }
+      const { document: snap } = await api.readDocument(activeWs.id, activeDoc.id, rev.commitSha);
+      setPreviewRevision(rev);
+      setPreviewContent(snap.content);
+      setShowDiff(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load historical revision");
+    }
+  }
+
+  function handleBackToLatest() {
+    if (stashedDraft !== null) {
+      setDraft(stashedDraft);
+    }
+    setPreviewRevision(null);
+    setPreviewContent(null);
+    setShowDiff(false);
+    setStashedDraft(null);
   }
 
   async function handleSaveDocument() {
@@ -659,22 +723,85 @@ export function App() {
             {activeDoc ? (
               <>
                 <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5">
-                  <div>
-                    <div className="text-sm font-medium">{activeDoc.path}</div>
-                    <div className="flex items-center gap-1.5 text-xs text-slate-400">
-                      <GitCommitHorizontal className="h-3.5 w-3.5" />
+                  <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-sm font-medium">{activeDoc.path}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMoveNewPath(activeDoc.path);
+                          setMoveError(null);
+                          setIsMoveModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                        title="Rename or move document"
+                      >
+                        <Pencil className="h-3 w-3" />
+                        <span>Rename</span>
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowHistoryDrawer((prev) => !prev);
+                        if (!showHistoryDrawer && activeWs && activeDoc) {
+                          api.documentHistory(activeWs.id, activeDoc.id).then(({ revisions }) => setHistory(revisions));
+                        }
+                      }}
+                      className="flex items-center gap-1.5 rounded px-2 py-0.5 text-xs text-slate-400 hover:bg-slate-850 hover:text-slate-200 border border-slate-800"
+                      title="View version history"
+                    >
+                      <History className="h-3.5 w-3.5 text-indigo-400" />
                       <code>{activeDoc.headCommit.slice(0, 8)}</code>
                       <span>· {history.length} commits</span>
+                    </button>
+                  </div>
+                  {previewRevision ? (
+                    <button
+                      type="button"
+                      onClick={handleBackToLatest}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-500"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" /> Back to Latest
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleSaveDocument}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+                    >
+                      <Save className="h-3.5 w-3.5" /> Save to Git
+                    </button>
+                  )}
+                </div>
+                {previewRevision && (
+                  <div className="flex items-center justify-between border-b border-amber-600/40 bg-amber-950/40 px-4 py-2 text-xs text-amber-200">
+                    <div className="flex items-center gap-2 truncate mr-2">
+                      <Eye className="h-4 w-4 text-amber-400 shrink-0" />
+                      <span className="font-semibold shrink-0">Historical Snapshot:</span>
+                      <code className="rounded bg-amber-900/60 px-1.5 py-0.5 font-mono">{previewRevision.commitSha.slice(0, 8)}</code>
+                      <span className="truncate text-amber-300">"{previewRevision.subject}" by {previewRevision.authorName} ({new Date(previewRevision.committedAt).toLocaleDateString()})</span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setShowDiff((prev) => !prev)}
+                        className="inline-flex items-center gap-1 rounded border border-amber-700/60 px-2 py-1 text-amber-300 hover:bg-amber-900/50"
+                      >
+                        <GitCompare className="h-3.5 w-3.5" />
+                        {showDiff ? "View Snapshot" : "Diff vs Latest"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleBackToLatest}
+                        className="inline-flex items-center gap-1 rounded bg-amber-600 px-2.5 py-1 font-medium text-white hover:bg-amber-500"
+                      >
+                        <ArrowLeft className="h-3.5 w-3.5" />
+                        Back to Latest
+                      </button>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleSaveDocument}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
-                  >
-                    <Save className="h-3.5 w-3.5" /> Save to Git
-                  </button>
-                </div>
+                )}
                 {statusNotice && (
                   <div className="bg-indigo-950/60 px-4 py-1.5 text-xs text-indigo-200">{statusNotice}</div>
                 )}
@@ -764,11 +891,127 @@ export function App() {
                     )}
                   </div>
                 )}
-                <textarea
-                  value={draft}
-                  onChange={(e) => handleDraftChange(e.target.value)}
-                  className="flex-1 resize-none bg-slate-950 p-4 font-mono text-sm leading-relaxed text-slate-100 focus:outline-none"
-                />
+                {previewRevision && showDiff ? (
+                  <div className="flex-1 overflow-y-auto bg-slate-950 p-4 font-mono text-xs">
+                    <div className="mb-2 text-slate-400 border-b border-slate-800 pb-2 flex justify-between">
+                      <span>--- Historical ({previewRevision.commitSha.slice(0, 8)})</span>
+                      <span>+++ Latest HEAD ({activeDoc.headCommit.slice(0, 8)})</span>
+                    </div>
+                    <div className="space-y-0.5">
+                      {computeLineDiff(previewContent ?? "", activeDoc.content).map((line, idx) => (
+                        <div
+                          key={idx}
+                          className={`flex px-2 py-0.5 rounded ${
+                            line.type === "added"
+                              ? "bg-emerald-950/50 text-emerald-300"
+                              : line.type === "removed"
+                                ? "bg-rose-950/50 text-rose-300"
+                                : "text-slate-400"
+                          }`}
+                        >
+                          <span className="w-8 shrink-0 select-none text-slate-600 text-right pr-2">
+                            {line.type === "removed" ? line.oldLineNumber : line.newLineNumber ?? ""}
+                          </span>
+                          <span className="w-4 shrink-0 select-none font-bold">
+                            {line.type === "added" ? "+" : line.type === "removed" ? "-" : " "}
+                          </span>
+                          <span className="whitespace-pre-wrap">{line.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : previewRevision ? (
+                  <div className="flex-1 flex flex-col bg-slate-950">
+                    <div className="bg-slate-900/60 px-4 py-1 text-[11px] text-slate-400 border-b border-slate-800 flex justify-between">
+                      <span>Read-only preview of commit {previewRevision.commitSha.slice(0, 8)}</span>
+                      <span>Draft edits are stashed and will be restored on "Back to Latest"</span>
+                    </div>
+                    <textarea
+                      readOnly
+                      value={previewContent ?? ""}
+                      className="flex-1 resize-none bg-slate-950 p-4 font-mono text-sm leading-relaxed text-slate-300 focus:outline-none cursor-not-allowed opacity-90"
+                    />
+                  </div>
+                ) : (
+                  <textarea
+                    value={draft}
+                    onChange={(e) => handleDraftChange(e.target.value)}
+                    className="flex-1 resize-none bg-slate-950 p-4 font-mono text-sm leading-relaxed text-slate-100 focus:outline-none"
+                  />
+                )}
+                {showHistoryDrawer && (
+                  <div className="max-h-60 overflow-y-auto border-t border-slate-800 bg-slate-900/80 p-3">
+                    <div className="mb-2 flex items-center justify-between text-xs font-semibold text-slate-200">
+                      <div className="flex items-center gap-1.5">
+                        <History className="h-4 w-4 text-indigo-400" />
+                        <span>Git Version History ({history.length} commits)</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowHistoryDrawer(false)}
+                        className="text-slate-400 hover:text-white"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <div className="space-y-1.5">
+                      {history.map((rev) => {
+                        const isHead = rev.commitSha === activeDoc.headCommit;
+                        const isSelected = previewRevision?.commitSha === rev.commitSha;
+                        return (
+                          <div
+                            key={rev.commitSha}
+                            className={`flex items-center justify-between rounded-lg border p-2 text-xs transition-colors ${
+                              isSelected
+                                ? "border-amber-500 bg-amber-950/40 text-amber-200"
+                                : isHead
+                                  ? "border-indigo-600/40 bg-indigo-950/20 text-slate-200"
+                                  : "border-slate-800 bg-slate-950/40 text-slate-300 hover:border-slate-700"
+                            }`}
+                          >
+                            <div className="flex flex-col gap-0.5 truncate mr-2">
+                              <div className="flex items-center gap-1.5">
+                                <code className="font-mono font-bold text-[11px] text-indigo-400">
+                                  {rev.commitSha.slice(0, 8)}
+                                </code>
+                                {isHead && (
+                                  <span className="rounded bg-indigo-600/40 px-1.5 py-0.2 text-[10px] font-semibold text-indigo-300">
+                                    HEAD
+                                  </span>
+                                )}
+                                <span className="font-medium text-slate-200 truncate">{rev.subject}</span>
+                              </div>
+                              <span className="text-[11px] text-slate-500">
+                                {rev.authorName} · {new Date(rev.committedAt).toLocaleDateString()}
+                              </span>
+                            </div>
+                            <div className="shrink-0 flex items-center gap-1">
+                              {isHead && previewRevision ? (
+                                <button
+                                  type="button"
+                                  onClick={handleBackToLatest}
+                                  className="rounded bg-indigo-600 px-2 py-0.5 text-[11px] text-white hover:bg-indigo-500"
+                                >
+                                  HEAD
+                                </button>
+                              ) : !isSelected ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handlePreviewCommit(rev)}
+                                  className="rounded border border-slate-700 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-slate-800 hover:text-white"
+                                >
+                                  Preview
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-amber-400 font-semibold px-1">Viewing</span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 {proposals.filter((p) => p.documentId === activeDoc.id && p.status === 'open').length > 0 && (
                   <div className="max-h-56 overflow-y-auto border-t border-slate-800 bg-slate-900/80 p-3">
                     <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-amber-300">
@@ -1131,6 +1374,64 @@ export function App() {
               </>
             )}
           </section>
+        </div>
+      )}
+      {isMoveModalOpen && activeDoc && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                <FolderInput className="h-4 w-4 text-indigo-400" />
+                Rename or Move Document
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsMoveModalOpen(false)}
+                className="text-slate-400 hover:text-slate-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1">
+                  Document Path in Bare Git Repository
+                </label>
+                <input
+                  type="text"
+                  value={moveNewPath}
+                  onChange={(e) => setMoveNewPath(e.target.value)}
+                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
+                  placeholder="docs/example.md"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Stable document UUID, open proposals, and anchored comments are preserved across moves.
+                </p>
+              </div>
+              {moveError && (
+                <div className="rounded bg-rose-950/60 p-2 text-xs text-rose-300">
+                  {moveError}
+                </div>
+              )}
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsMoveModalOpen(false)}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleMoveDocument}
+                disabled={!moveNewPath.trim() || moveNewPath.trim() === activeDoc.path}
+                className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+              >
+                Move Document
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

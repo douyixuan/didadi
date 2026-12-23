@@ -22,7 +22,7 @@ const GUEST_STATE_KEY = 'didadi_guest_state_v1';
 interface GuestDocRecord {
   summary: DocumentSummary;
   content: string;
-  revisions: DocumentRevision[];
+  revisions: Array<DocumentRevision & { contentSnapshot?: string }>;
 }
 
 interface GuestState {
@@ -193,6 +193,7 @@ When anchored lines change in a later commit, open comments automatically transi
             authorName: 'Guest Explorer',
             subject: 'Create docs/architecture.md',
             committedAt: earlier,
+            contentSnapshot: doc1Content,
           },
         ],
       },
@@ -216,6 +217,7 @@ When anchored lines change in a later commit, open comments automatically transi
             authorName: 'Guest Explorer',
             subject: 'Create rfcs/comments.md',
             committedAt: earlier,
+            contentSnapshot: doc2Content,
           },
         ],
       },
@@ -587,9 +589,42 @@ export const guestApi = {
     return { document: { ...summary, content } satisfies DocumentSnapshot };
   },
 
-  readDocument: async (_wsId: string, docId: string) => {
+  readDocument: async (_wsId: string, docId: string, commit?: string) => {
     const rec = loadState().documents[docId];
     if (!rec) throw new Error('Document not found');
+    if (commit) {
+      const rev = rec.revisions.find((r) => r.commitSha === commit || r.commitSha.startsWith(commit));
+      return {
+        document: {
+          ...rec.summary,
+          headCommit: rev ? rev.commitSha : commit,
+          headBlob: rev ? rev.blobSha : rec.summary.headBlob,
+          content: rev?.contentSnapshot ?? rec.content,
+        } satisfies DocumentSnapshot,
+      };
+    }
+    return { document: { ...rec.summary, content: rec.content } satisfies DocumentSnapshot };
+  },
+
+  moveDocument: async (wsId: string, docId: string, newPath: string) => {
+    const state = loadState();
+    const rec = state.documents[docId];
+    if (!rec) throw new Error('Document not found');
+    const now = new Date().toISOString();
+    const oldPath = rec.summary.path;
+    const commitSha = fakeSha(`${docId}:${newPath}:${now}`);
+    rec.summary = { ...rec.summary, path: newPath, headCommit: commitSha, updatedAt: now };
+    rec.revisions.unshift({
+      commitSha,
+      blobSha: rec.summary.headBlob,
+      path: newPath,
+      authorName: state.user.displayName,
+      subject: `Move ${oldPath} to ${newPath}`,
+      committedAt: now,
+      contentSnapshot: rec.content,
+    });
+    saveState(state);
+    emit({ type: 'document.updated', workspaceId: wsId, document: rec.summary });
     return { document: { ...rec.summary, content: rec.content } satisfies DocumentSnapshot };
   },
 
@@ -609,6 +644,7 @@ export const guestApi = {
       authorName: state.user.displayName,
       subject: `Update ${rec.summary.path}`,
       committedAt: now,
+      contentSnapshot: content,
     });
 
     // Reconcile outdated line-anchored comments

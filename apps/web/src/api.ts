@@ -185,9 +185,20 @@ export const api = {
 
   readDocument: (wsId: string, docId: string, commit?: string) =>
     isGuestMode()
-      ? guestApi.readDocument(wsId, docId)
+      ? guestApi.readDocument(wsId, docId, commit)
       : req<{ document: DocumentSnapshot }>(
           `/api/v1/workspaces/${wsId}/documents/${docId}${commit ? `?commit=${encodeURIComponent(commit)}` : ''}`,
+        ),
+
+  moveDocument: (wsId: string, docId: string, newPath: string) =>
+    isGuestMode()
+      ? guestApi.moveDocument(wsId, docId, newPath)
+      : req<{ document: DocumentSnapshot }>(
+          `/api/v1/workspaces/${wsId}/documents/${docId}/move`,
+          {
+            method: 'POST',
+            body: { newPath, operationId: crypto.randomUUID() },
+          },
         ),
 
   saveDocument: (
