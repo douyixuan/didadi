@@ -37,10 +37,12 @@ export function setStoredToken(token: string | null): void {
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
-  constructor(status: number, code: string, message: string) {
+  readonly details?: Record<string, unknown>;
+  constructor(status: number, code: string, message: string, details?: Record<string, unknown>) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -63,6 +65,9 @@ async function req<T>(
       res.status,
       typeof data.code === 'string' ? data.code : 'HTTP_ERROR',
       typeof data.message === 'string' ? data.message : `Request failed (${res.status})`,
+      typeof data.details === 'object' && data.details !== null
+        ? (data.details as Record<string, unknown>)
+        : undefined,
     );
   }
   return data as T;
