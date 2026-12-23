@@ -581,6 +581,7 @@ export const guestApi = {
           authorName: state.user.displayName,
           subject: `Create ${summary.path}`,
           committedAt: now,
+          contentSnapshot: content,
         },
       ],
     };
@@ -594,12 +595,13 @@ export const guestApi = {
     if (!rec) throw new Error('Document not found');
     if (commit) {
       const rev = rec.revisions.find((r) => r.commitSha === commit || r.commitSha.startsWith(commit));
+      if (!rev) throw new Error(`Revision ${commit} not found`);
       return {
         document: {
           ...rec.summary,
-          headCommit: rev ? rev.commitSha : commit,
-          headBlob: rev ? rev.blobSha : rec.summary.headBlob,
-          content: rev?.contentSnapshot ?? rec.content,
+          headCommit: rev.commitSha,
+          headBlob: rev.blobSha,
+          content: rev.contentSnapshot ?? rec.content,
         } satisfies DocumentSnapshot,
       };
     }
@@ -610,16 +612,26 @@ export const guestApi = {
     const state = loadState();
     const rec = state.documents[docId];
     if (!rec) throw new Error('Document not found');
+    const trimmedPath = newPath.trim();
+    if (!trimmedPath || !trimmedPath.endsWith('.md') || trimmedPath.length > 240 || trimmedPath.startsWith('/') || trimmedPath.includes('..')) {
+      throw new Error('Invalid document path: must be a relative path ending in .md (1..240 chars)');
+    }
+    const hasCollision = Object.values(state.documents).some(
+      (d) => d.summary.workspaceId === wsId && d.summary.id !== docId && d.summary.path.toLowerCase() === trimmedPath.toLowerCase(),
+    );
+    if (hasCollision) {
+      throw new Error(`Document with path "${trimmedPath}" already exists in this workspace`);
+    }
     const now = new Date().toISOString();
     const oldPath = rec.summary.path;
-    const commitSha = fakeSha(`${docId}:${newPath}:${now}`);
-    rec.summary = { ...rec.summary, path: newPath, headCommit: commitSha, updatedAt: now };
+    const commitSha = fakeSha(`${docId}:${trimmedPath}:${now}`);
+    rec.summary = { ...rec.summary, path: trimmedPath, headCommit: commitSha, updatedAt: now };
     rec.revisions.unshift({
       commitSha,
       blobSha: rec.summary.headBlob,
-      path: newPath,
+      path: trimmedPath,
       authorName: state.user.displayName,
-      subject: `Move ${oldPath} to ${newPath}`,
+      subject: `Move ${oldPath} to ${trimmedPath}`,
       committedAt: now,
       contentSnapshot: rec.content,
     });
@@ -646,6 +658,9 @@ export const guestApi = {
       committedAt: now,
       contentSnapshot: content,
     });
+    if (rec.revisions.length > 50) {
+      rec.revisions.length = 50;
+    }
 
     // Reconcile outdated line-anchored comments
     for (const c of state.comments) {

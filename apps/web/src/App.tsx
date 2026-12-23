@@ -251,6 +251,11 @@ export function App() {
     );
     setActiveDoc(document);
     setDraft(document.content);
+    setConflictDetails(null);
+    setPreviewRevision(null);
+    setPreviewContent(null);
+    setShowDiff(false);
+    setStashedDraft(null);
     const { revisions } = await api.documentHistory(activeWs.id, document.id);
     setHistory(revisions);
   }
@@ -315,8 +320,13 @@ export function App() {
     const targetPath = moveNewPath.trim();
     if (!targetPath || targetPath === activeDoc.path) return;
     try {
-      const { document: moved } = await api.moveDocument(activeWs.id, activeDoc.id, targetPath);
-      setActiveDoc(moved);
+      const { document: moved } = await api.moveDocument(
+        activeWs.id,
+        activeDoc.id,
+        targetPath,
+        activeDoc.headBlob ?? undefined,
+      );
+      setActiveDoc((prev) => (prev ? { ...prev, ...moved } : prev));
       setDocuments((prev) =>
         prev.map((d) => (d.id === moved.id ? { ...d, path: moved.path, headCommit: moved.headCommit, headBlob: moved.headBlob } : d)),
       );

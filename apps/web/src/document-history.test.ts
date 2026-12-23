@@ -102,5 +102,41 @@ describe('Document History Diff & Move', () => {
       expect(historical.document.headCommit).toBe(originalCommit);
       expect(historical.document.content).toContain('Didadi v1 Architecture');
     });
+
+    it('stores initial contentSnapshot on createDocument and reads it back', async () => {
+      const wsId = '00000000-0000-4000-8000-000000000010';
+      const created = await guestApi.createDocument(wsId, 'docs/created.md', '# Initial Created Content\nLine 2');
+      const { revisions } = await guestApi.documentHistory(wsId, created.document.id);
+      expect(revisions).toHaveLength(1);
+      expect(revisions[0]?.contentSnapshot).toBe('# Initial Created Content\nLine 2');
+
+      // Update document
+      await guestApi.saveDocument(wsId, created.document.id, '# Modified Content', null);
+
+      // Read original revision
+      const hist = await guestApi.readDocument(wsId, created.document.id, revisions[0]!.commitSha);
+      expect(hist.document.content).toBe('# Initial Created Content\nLine 2');
+    });
+
+    it('rejects reading unknown revision commit SHA', async () => {
+      const doc1Id = '00000000-0000-4000-8000-000000000040';
+      const wsId = '00000000-0000-4000-8000-000000000010';
+      await expect(guestApi.readDocument(wsId, doc1Id, '0000000000000000000000000000000000000000')).rejects.toThrow(
+        /Revision.*not found/,
+      );
+    });
+
+    it('validates move target path and rejects duplicate paths', async () => {
+      const doc1Id = '00000000-0000-4000-8000-000000000040';
+      const wsId = '00000000-0000-4000-8000-000000000010';
+
+      // Invalid paths
+      await expect(guestApi.moveDocument(wsId, doc1Id, 'invalid.txt')).rejects.toThrow(/Invalid document path/);
+      await expect(guestApi.moveDocument(wsId, doc1Id, '/absolute/path.md')).rejects.toThrow(/Invalid document path/);
+
+      // Collision with existing document (rfcs/comments.md)
+      await expect(guestApi.moveDocument(wsId, doc1Id, 'rfcs/comments.md')).rejects.toThrow(/already exists/);
+      await expect(guestApi.moveDocument(wsId, doc1Id, 'RFCS/comments.md')).rejects.toThrow(/already exists/);
+    });
   });
 });

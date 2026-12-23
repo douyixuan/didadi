@@ -190,14 +190,14 @@ export const api = {
           `/api/v1/workspaces/${wsId}/documents/${docId}${commit ? `?commit=${encodeURIComponent(commit)}` : ''}`,
         ),
 
-  moveDocument: (wsId: string, docId: string, newPath: string) =>
+  moveDocument: (wsId: string, docId: string, newPath: string, baseBlob?: string) =>
     isGuestMode()
       ? guestApi.moveDocument(wsId, docId, newPath)
-      : req<{ document: DocumentSnapshot }>(
+      : req<{ document: DocumentSummary }>(
           `/api/v1/workspaces/${wsId}/documents/${docId}/move`,
           {
             method: 'POST',
-            body: { newPath, operationId: crypto.randomUUID() },
+            body: { newPath, baseBlob, operationId: crypto.randomUUID() },
           },
         ),
 

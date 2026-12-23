@@ -9,12 +9,38 @@ export interface DiffLine {
  * Computes line-by-line diff using longest common subsequence (LCS).
  * Used for comparing historical Git snapshots against HEAD.
  */
+const MAX_DIFF_CELLS = 250_000;
+
 export function computeLineDiff(oldText: string, newText: string): DiffLine[] {
+  if (oldText === newText) {
+    if (oldText === '') return [];
+    return oldText.split('\n').map((text, idx) => ({
+      type: 'unchanged',
+      text,
+      oldLineNumber: idx + 1,
+      newLineNumber: idx + 1,
+    }));
+  }
+
   const oldLines = oldText === '' ? [] : oldText.split('\n');
   const newLines = newText === '' ? [] : newText.split('\n');
 
   const m = oldLines.length;
   const n = newLines.length;
+
+  if (m * n > MAX_DIFF_CELLS) {
+    const removed: DiffLine[] = oldLines.map((text, idx) => ({
+      type: 'removed',
+      text,
+      oldLineNumber: idx + 1,
+    }));
+    const added: DiffLine[] = newLines.map((text, idx) => ({
+      type: 'added',
+      text,
+      newLineNumber: idx + 1,
+    }));
+    return [...removed, ...added];
+  }
 
   // Initialize DP table of size (m + 1) x (n + 1)
   const dp: number[][] = [];
