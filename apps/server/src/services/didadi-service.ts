@@ -11,6 +11,7 @@ import type {
   Agent,
   AuditEvent,
   ClaimedTask,
+  CodeCitation,
   CompleteTaskInput,
   CreateDocumentCommentInput,
   CreateDocumentInput,
@@ -39,6 +40,7 @@ import type {
   RegisterAgentInput,
   RegisterInput,
   ReportTaskProgressInput,
+  ResolveCitationInput,
   Room,
   RoomReadMarker,
   RoomUnreadSummary,
@@ -1724,6 +1726,69 @@ export class DidadiService {
       .filter((r) => r.workspaceId === workspaceId)
       .map((r) => this.toPublicGitRepoBinding(r))
       .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async resolveCodeCitation(
+    actor: User,
+    workspaceId: string,
+    repoId: string,
+    input: ResolveCitationInput,
+  ): Promise<CodeCitation> {
+    this.requireHumanMember(actor.id, workspaceId);
+    const repo = this.gitRepoBindings.get(repoId);
+    if (!repo || repo.workspaceId !== workspaceId) {
+      throw new AppError(404, 'REPO_NOT_FOUND', 'Repository binding not found in this workspace');
+    }
+
+    const cleanPath = input.path.trim().replace(/^\/+/, '');
+    if (!cleanPath || cleanPath.includes('..') || cleanPath.length > 240) {
+      throw new AppError(400, 'INVALID_PATH', 'Path must be a relative path within repository boundaries');
+    }
+
+    const git = this.getGitStore(workspaceId);
+    let blobRes: { content: string; blobSha: string };
+    try {
+      blobRes = await git.readBlobAtCommit(cleanPath, input.commitSha);
+    } catch (err) {
+      if (err instanceof DocumentNotFoundError) {
+        throw new AppError(404, 'FILE_NOT_FOUND', `File ${cleanPath} not found at commit ${input.commitSha}`);
+      }
+      if (err instanceof InvalidDocumentPathError) {
+        throw new AppError(400, err.code, err.message);
+      }
+      throw err;
+    }
+
+    const allLines = blobRes.content.split('\n');
+    const totalLines = allLines.length;
+
+    let lineStart = Math.max(1, input.lineStart ?? 1);
+    let lineEnd = input.lineEnd ?? lineStart;
+    if (lineEnd < lineStart) {
+      lineEnd = lineStart;
+    }
+    if (lineStart > totalLines) {
+      lineStart = totalLines;
+    }
+    if (lineEnd > totalLines) {
+      lineEnd = totalLines;
+    }
+
+    const snippet = allLines.slice(lineStart - 1, lineEnd).join('\n');
+    const permalink = `${repo.id}:${input.commitSha}:${cleanPath}#L${lineStart}-L${lineEnd}`;
+
+    return {
+      repoId: repo.id,
+      repoName: repo.name,
+      commitSha: input.commitSha,
+      path: cleanPath,
+      lineStart,
+      lineEnd,
+      totalLines,
+      content: blobRes.content,
+      snippet,
+      permalink,
+    };
   }
 
   private toPublicGitRepoBinding(record: GitRepoBindingRecord): GitRepoBinding {

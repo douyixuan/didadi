@@ -365,6 +365,28 @@ export const GitRepoBindingSchema = z.object({
 });
 export type GitRepoBinding = z.infer<typeof GitRepoBindingSchema>;
 
+export const ResolveCitationInputSchema = z.object({
+  commitSha: z.string().length(40),
+  path: z.string().min(1).max(240),
+  lineStart: z.coerce.number().int().positive().default(1),
+  lineEnd: z.coerce.number().int().positive().optional(),
+});
+export type ResolveCitationInput = z.infer<typeof ResolveCitationInputSchema>;
+
+export const CodeCitationSchema = z.object({
+  repoId: z.string().uuid(),
+  repoName: z.string(),
+  commitSha: z.string().length(40),
+  path: z.string(),
+  lineStart: z.number().int().positive(),
+  lineEnd: z.number().int().positive(),
+  totalLines: z.number().int().nonnegative(),
+  content: z.string(),
+  snippet: z.string(),
+  permalink: z.string(),
+});
+export type CodeCitation = z.infer<typeof CodeCitationSchema>;
+
 export const TaskOutcomeSchema = z.object({
   summary: z.string().max(4000),
   proposalId: z.string().uuid().optional(),
