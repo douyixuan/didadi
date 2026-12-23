@@ -554,7 +554,13 @@ export const guestApi = {
       .sort((a, b) => a.path.localeCompare(b.path)),
   }),
 
-  createDocument: async (wsId: string, path: string, content: string, roomId?: string) => {
+  createDocument: async (
+    wsId: string,
+    path: string,
+    content: string,
+    roomId?: string,
+    sourceMessageId?: string | null,
+  ) => {
     const state = loadState();
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
@@ -567,7 +573,7 @@ export const guestApi = {
       path: path.endsWith('.md') ? path : `${path}.md`,
       headCommit: commitSha,
       headBlob: blobSha,
-      sourceMessageId: null,
+      sourceMessageId: sourceMessageId ?? null,
       updatedAt: now,
     };
     state.documents[id] = {
@@ -626,7 +632,8 @@ export const guestApi = {
       ``,
     ].join('\n');
 
-    return guestApi.createDocument(wsId, path, content, roomId);
+    const firstMsgId = selectedMessages[0]?.id ?? null;
+    return guestApi.createDocument(wsId, path, content, roomId, firstMsgId);
   },
 
   readDocument: async (_wsId: string, docId: string, commit?: string) => {

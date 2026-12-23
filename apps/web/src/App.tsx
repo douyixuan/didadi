@@ -192,6 +192,7 @@ export function App() {
     setActiveThreadRoot(null);
     setThreadReplyText('');
     setThreadReplies([]);
+    setSelectedMessageIds([]);
     if (!activeWs || !activeRoom) return;
     const wsId = activeWs.id;
     const roomId = activeRoom.id;
@@ -1319,6 +1320,34 @@ export function App() {
                     </button>
                   )}
                 </div>
+                {selectedMessageIds.length > 0 && (
+                  <div className="flex items-center justify-between border-b border-indigo-900 bg-indigo-950/80 px-4 py-2 text-xs text-indigo-200">
+                    <div className="flex items-center gap-2">
+                      <FileText className="h-4 w-4 text-indigo-400" />
+                      <span className="font-semibold">{selectedMessageIds.length} message(s) selected</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDocFromMessagesPath(`docs/${activeRoom?.name ?? 'discussion'}-summary.md`);
+                          setDocFromMessagesError(null);
+                          setIsDocFromMessagesModalOpen(true);
+                        }}
+                        className="rounded bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500"
+                      >
+                        Create Document
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedMessageIds([])}
+                        className="rounded border border-indigo-700/60 px-2 py-1 text-indigo-300 hover:bg-indigo-900/50"
+                      >
+                        Deselect
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div className="flex-1 space-y-3 overflow-y-auto p-4">
                   {messages.map((m) => {
                     const quoted = m.replyToMessageId

@@ -43,6 +43,7 @@ describe('Create Document From Messages (Guest Mode)', () => {
     expect(doc.id).toBeDefined();
     expect(doc.path).toBe('docs/summary-from-chat.md');
     expect(doc.roomId).toBe(roomId);
+    expect(doc.sourceMessageId).toBe(msg1Id);
     expect(doc.content).toContain('# summary-from-chat');
     expect(doc.content).toContain('Materialized from #general');
     expect(doc.content).toContain('Guest Explorer');
