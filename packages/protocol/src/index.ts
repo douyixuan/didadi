@@ -148,6 +148,28 @@ export const MessageSchema = z.object({
 });
 export type Message = z.infer<typeof MessageSchema>;
 
+export const MarkRoomReadInputSchema = z.object({
+  messageId: z.string().uuid().optional(),
+});
+export type MarkRoomReadInput = z.infer<typeof MarkRoomReadInputSchema>;
+
+export const RoomReadMarkerSchema = z.object({
+  workspaceId: z.string().uuid(),
+  roomId: z.string().uuid(),
+  userId: z.string().uuid(),
+  lastReadMessageId: z.string().uuid().nullable(),
+  unreadCount: z.number().int().nonnegative().default(0),
+  updatedAt: z.string().datetime(),
+});
+export type RoomReadMarker = z.infer<typeof RoomReadMarkerSchema>;
+
+export const RoomUnreadSummarySchema = z.object({
+  roomId: z.string().uuid(),
+  unreadCount: z.number().int().nonnegative(),
+  lastReadMessageId: z.string().uuid().nullable(),
+});
+export type RoomUnreadSummary = z.infer<typeof RoomUnreadSummarySchema>;
+
 // --- Documents & Proposals ---
 
 export const CreateDocumentInputSchema = z.object({

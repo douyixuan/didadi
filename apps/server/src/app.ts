@@ -13,6 +13,7 @@ import {
   CreateWorkspaceInputSchema,
   FailTaskInputSchema,
   LoginInputSchema,
+  MarkRoomReadInputSchema,
   MoveDocumentInputSchema,
   RegisterAgentInputSchema,
   RegisterInputSchema,
@@ -248,6 +249,32 @@ export async function createServer(config: ServerConfig): Promise<{
       const input = parseBody(SendMessageInputSchema, req.body);
       const result = service.sendMessage(user, req.params.workspaceId, req.params.roomId, input);
       return reply.status(201).send(result);
+    },
+  );
+
+  app.post<{ Params: { workspaceId: string; roomId: string } }>(
+    '/api/v1/workspaces/:workspaceId/rooms/:roomId/read',
+    async (req, reply) => {
+      const user = service.authenticateUser(bearerToken(req));
+      const input = req.body ? parseBody(MarkRoomReadInputSchema, req.body) : {};
+      const marker = service.markRoomRead(user, req.params.workspaceId, req.params.roomId, input.messageId);
+      return reply.status(200).send({ marker });
+    },
+  );
+
+  app.get<{ Params: { workspaceId: string; roomId: string } }>(
+    '/api/v1/workspaces/:workspaceId/rooms/:roomId/unread',
+    async (req) => {
+      const user = service.authenticateUser(bearerToken(req));
+      return service.getRoomUnread(user, req.params.workspaceId, req.params.roomId);
+    },
+  );
+
+  app.get<{ Params: { workspaceId: string } }>(
+    '/api/v1/workspaces/:workspaceId/unread',
+    async (req) => {
+      const user = service.authenticateUser(bearerToken(req));
+      return { unread: service.getWorkspaceUnreadSummaries(user, req.params.workspaceId) };
     },
   );
 

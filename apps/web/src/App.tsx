@@ -77,6 +77,7 @@ export function App() {
   const [activeThreadRoot, setActiveThreadRoot] = useState<Message | null>(null);
   const [threadReplyText, setThreadReplyText] = useState('');
   const [threadReplies, setThreadReplies] = useState<Message[]>([]);
+  const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
 
   useEffect(() => {
     if (!getStoredToken() && !isGuestMode()) return;
@@ -107,13 +108,19 @@ export function App() {
       api.listAgents(wsId),
       api.listTasks(wsId),
       api.listProposals(wsId),
-    ]).then(([r, d, a, t, p]) => {
+      api.getUnreadSummaries(wsId),
+    ]).then(([r, d, a, t, p, u]) => {
       setRooms(r.rooms);
       setActiveRoom(r.rooms[0] ?? null);
       setDocuments(d.documents);
       setAgents(a.agents);
       setTasks(t.tasks);
       setProposals(p.proposals);
+      const counts: Record<string, number> = {};
+      for (const item of u.unread) {
+        counts[item.roomId] = item.unreadCount;
+      }
+      setUnreadCounts(counts);
       if (d.documents[0]) {
         void handleOpenDocument(d.documents[0], wsId);
       }
@@ -129,6 +136,12 @@ export function App() {
           setThreadReplies((prev) =>
             prev.some((m) => m.id === ev.message.id) ? prev : [...prev, ev.message],
           );
+        }
+        if (ev.message.roomId !== activeRoom?.id && ev.message.senderId !== user?.id) {
+          setUnreadCounts((prev) => ({
+            ...prev,
+            [ev.message.roomId]: (prev[ev.message.roomId] ?? 0) + 1,
+          }));
         }
       } else if (ev.type === 'document.updated') {
         setDocuments((prev) => {
@@ -161,7 +174,12 @@ export function App() {
     setThreadReplyText('');
     setThreadReplies([]);
     if (!activeWs || !activeRoom) return;
-    api.listMessages(activeWs.id, activeRoom.id).then((r) => setMessages(r.messages));
+    const wsId = activeWs.id;
+    const roomId = activeRoom.id;
+    api.listMessages(wsId, roomId).then((r) => setMessages(r.messages));
+    api.markRoomRead(wsId, roomId).then(() => {
+      setUnreadCounts((prev) => ({ ...prev, [roomId]: 0 }));
+    }).catch(console.error);
   }, [activeWs, activeRoom]);
 
   useEffect(() => {
@@ -354,6 +372,13 @@ export function App() {
       prev.some((m) => m.id === replyMsg.id) ? prev : [...prev, replyMsg],
     );
     setThreadReplyText('');
+  }
+
+  async function handleMarkRoomRead() {
+    if (!activeWs || !activeRoom) return;
+    const roomId = activeRoom.id;
+    await api.markRoomRead(activeWs.id, roomId);
+    setUnreadCounts((prev) => ({ ...prev, [roomId]: 0 }));
   }
 
   async function handleProposalDecision(proposalId: string, accept: boolean) {
@@ -595,6 +620,11 @@ export function App() {
                     >
                       <Hash className="h-4 w-4 shrink-0 text-slate-500" />
                       <span className="truncate">{room.name}</span>
+                      {Boolean(unreadCounts[room.id]) && (
+                        <span className="ml-auto rounded-full bg-indigo-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                          {unreadCounts[room.id]}
+                        </span>
+                      )}
                     </button>
                   </li>
                 ))}
@@ -944,8 +974,17 @@ export function App() {
               </div>
             ) : (
               <>
-                <div className="border-b border-slate-800 px-4 py-2.5 text-sm font-medium">
-                  #{activeRoom?.name ?? 'room'}
+                <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5 text-sm font-medium">
+                  <span>#{activeRoom?.name ?? 'room'}</span>
+                  {activeRoom && (
+                    <button
+                      type="button"
+                      onClick={handleMarkRoomRead}
+                      className="rounded px-2 py-0.5 text-xs text-slate-400 hover:bg-slate-800 hover:text-slate-200"
+                    >
+                      Mark read
+                    </button>
+                  )}
                 </div>
                 <div className="flex-1 space-y-3 overflow-y-auto p-4">
                   {messages.map((m) => {

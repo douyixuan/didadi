@@ -40,6 +40,8 @@ import type {
   RegisterInput,
   ReportTaskProgressInput,
   Room,
+  RoomReadMarker,
+  RoomUnreadSummary,
   SaveDocumentInput,
   SearchQuery,
   SearchResults,
@@ -127,6 +129,7 @@ export class DidadiService {
   private readonly rooms = new Map<string, Room>();
   private readonly messages = new Map<string, Message>();
   private readonly messageIdempotency = new Map<string, string>();
+  private readonly roomReadMarkers = new Map<string, { lastReadMessageId: string | null; updatedAt: string }>();
   private readonly documents = new Map<string, DocumentSummary>();
   private readonly documentOps = new Map<string, DocumentOperationRecord>();
   private readonly proposals = new Map<string, DocumentProposal>();
@@ -419,6 +422,81 @@ export class DidadiService {
         return m.threadRootId === null;
       })
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  markRoomRead(actor: User, workspaceId: string, roomId: string, messageId?: string): RoomReadMarker {
+    this.requireHumanMember(actor.id, workspaceId);
+    this.requireRoom(workspaceId, roomId);
+
+    let targetMessageId: string | null = null;
+    if (messageId) {
+      const msg = this.messages.get(messageId);
+      if (!msg || msg.workspaceId !== workspaceId || msg.roomId !== roomId) {
+        throw new AppError(404, 'NOT_FOUND', 'Message not found in this room');
+      }
+      targetMessageId = messageId;
+    } else {
+      // Find latest message in the room
+      const latestMsg = [...this.messages.values()]
+        .filter((m) => m.workspaceId === workspaceId && m.roomId === roomId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+      targetMessageId = latestMsg ? latestMsg.id : null;
+    }
+
+    const key = `${workspaceId}:${roomId}:${actor.id}`;
+    const now = new Date().toISOString();
+    this.roomReadMarkers.set(key, {
+      lastReadMessageId: targetMessageId,
+      updatedAt: now,
+    });
+
+    const { unreadCount } = this.getRoomUnread(actor, workspaceId, roomId);
+
+    return {
+      workspaceId,
+      roomId,
+      userId: actor.id,
+      lastReadMessageId: targetMessageId,
+      unreadCount,
+      updatedAt: now,
+    };
+  }
+
+  getRoomUnread(actor: User, workspaceId: string, roomId: string): RoomUnreadSummary {
+    this.requireHumanMember(actor.id, workspaceId);
+    this.requireRoom(workspaceId, roomId);
+
+    const key = `${workspaceId}:${roomId}:${actor.id}`;
+    const marker = this.roomReadMarkers.get(key);
+    const roomMsgs = [...this.messages.values()]
+      .filter((m) => m.workspaceId === workspaceId && m.roomId === roomId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+    let unreadCount = 0;
+    if (!marker || !marker.lastReadMessageId) {
+      unreadCount = roomMsgs.filter((m) => m.senderId !== actor.id).length;
+    } else {
+      const readMsg = this.messages.get(marker.lastReadMessageId);
+      if (readMsg) {
+        unreadCount = roomMsgs.filter(
+          (m) => m.createdAt > readMsg.createdAt && m.senderId !== actor.id,
+        ).length;
+      } else {
+        unreadCount = roomMsgs.filter((m) => m.senderId !== actor.id).length;
+      }
+    }
+
+    return {
+      roomId,
+      unreadCount,
+      lastReadMessageId: marker?.lastReadMessageId ?? null,
+    };
+  }
+
+  getWorkspaceUnreadSummaries(actor: User, workspaceId: string): RoomUnreadSummary[] {
+    this.requireHumanMember(actor.id, workspaceId);
+    const workspaceRooms = [...this.rooms.values()].filter((r) => r.workspaceId === workspaceId);
+    return workspaceRooms.map((r) => this.getRoomUnread(actor, workspaceId, r.id));
   }
 
   // --- Documents (Git-canonical + DB stable ID index) ---

@@ -4,7 +4,9 @@ import {
   CreateGrantInputSchema,
   CreateGitRepoBindingSchema,
   GitRepoBindingSchema,
+  MarkRoomReadInputSchema,
   RealtimeEventSchema,
+  RoomReadMarkerSchema,
   SearchQuerySchema,
   SearchResultsSchema,
   SendMessageInputSchema,
@@ -106,5 +108,23 @@ describe('@didadi/protocol schemas', () => {
     });
     expect(binding.hasSecret).toBe(true);
     expect(binding.provider).toBe('github');
+  });
+
+  it('validates room read marker schemas', () => {
+    const valid = MarkRoomReadInputSchema.safeParse({});
+    expect(valid.success).toBe(true);
+
+    const withMsg = MarkRoomReadInputSchema.safeParse({ messageId: '550e8400-e29b-41d4-a716-446655440000' });
+    expect(withMsg.success).toBe(true);
+
+    const marker = RoomReadMarkerSchema.parse({
+      workspaceId: '550e8400-e29b-41d4-a716-446655440000',
+      roomId: '550e8400-e29b-41d4-a716-446655440001',
+      userId: '550e8400-e29b-41d4-a716-446655440002',
+      lastReadMessageId: '550e8400-e29b-41d4-a716-446655440003',
+      unreadCount: 0,
+      updatedAt: new Date().toISOString(),
+    });
+    expect(marker.unreadCount).toBe(0);
   });
 });

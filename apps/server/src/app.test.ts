@@ -730,5 +730,117 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     expect(bindAudit?.details?.hasSecret).toBe(true);
     expect(bindAudit?.details?.secretToken).toBeUndefined();
   });
+
+  it('tracks room unread counts and explicit read markers between members', async () => {
+    // 1. Register Alice and Bob
+    const alice = await api<{ token: string; user: { id: string } }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'alice.unread@example.com', displayName: 'Alice Unread', password: 'password123' },
+    });
+    const bob = await api<{ token: string; user: { id: string } }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'bob.unread@example.com', displayName: 'Bob Unread', password: 'password123' },
+    });
+
+    // 2. Alice creates workspace and room
+    const ws = await api<{ workspace: { id: string } }>('/api/v1/workspaces', {
+      method: 'POST',
+      token: alice.data.token,
+      body: { name: 'Unread Test WS', slug: 'unread-test-ws' },
+    });
+    const wsId = ws.data.workspace.id;
+
+    // Bob joins workspace
+    const addBobRes = await api(`/api/v1/workspaces/${wsId}/members`, {
+      method: 'POST',
+      token: alice.data.token,
+      body: { email: 'bob.unread@example.com', role: 'member' },
+    });
+    expect(addBobRes.status).toBe(201);
+
+    const room = await api<{ room: { id: string } }>(`/api/v1/workspaces/${wsId}/rooms`, {
+      method: 'POST',
+      token: alice.data.token,
+      body: { name: 'discussion' },
+    });
+    expect(room.status).toBe(201);
+    const roomId = room.data.room.id;
+
+    // Initially Alice has 0 unread
+    const initialAlice = await api<{ unreadCount: number }>(
+      `/api/v1/workspaces/${wsId}/rooms/${roomId}/unread`,
+      { token: alice.data.token },
+    );
+    expect(initialAlice.status).toBe(200);
+    expect(initialAlice.data.unreadCount).toBe(0);
+
+    // Bob sends 2 messages
+    const m1 = await api<{ message: { id: string } }>(
+      `/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`,
+      { method: 'POST', token: bob.data.token, body: { body: 'Hello Alice 1' } },
+    );
+    expect(m1.status).toBe(201);
+    const m2 = await api(
+      `/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`,
+      { method: 'POST', token: bob.data.token, body: { body: 'Hello Alice 2' } },
+    );
+    expect(m2.status).toBe(201);
+
+    // Alice checks unread: should be 2
+    const unreadAlice1 = await api<{ unreadCount: number }>(
+      `/api/v1/workspaces/${wsId}/rooms/${roomId}/unread`,
+      { token: alice.data.token },
+    );
+    expect(unreadAlice1.data.unreadCount).toBe(2);
+
+    // Alice sends a message (her own message doesn't increase her unread count)
+    await api(
+      `/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`,
+      { method: 'POST', token: alice.data.token, body: { body: 'Alice replying' } },
+    );
+
+    // Bob checks unread: should see 1 from Alice
+    const unreadBob = await api<{ unreadCount: number }>(
+      `/api/v1/workspaces/${wsId}/rooms/${roomId}/unread`,
+      { token: bob.data.token },
+    );
+    expect(unreadBob.data.unreadCount).toBe(1);
+
+    // Alice workspace unread summary
+    const wsUnread = await api<{ unread: Array<{ roomId: string; unreadCount: number }> }>(
+      `/api/v1/workspaces/${wsId}/unread`,
+      { token: alice.data.token },
+    );
+    expect(wsUnread.status).toBe(200);
+    expect(wsUnread.data.unread.find((u) => u.roomId === roomId)?.unreadCount).toBe(2);
+
+    // Alice marks room read explicitly
+    const markReadRes = await api<{ marker: { unreadCount: number; lastReadMessageId: string } }>(
+      `/api/v1/workspaces/${wsId}/rooms/${roomId}/read`,
+      { method: 'POST', token: alice.data.token, body: {} },
+    );
+    expect(markReadRes.status).toBe(200);
+    expect(markReadRes.data.marker.unreadCount).toBe(0);
+
+    // Unread count is now 0 for Alice
+    const unreadAliceAfter = await api<{ unreadCount: number }>(
+      `/api/v1/workspaces/${wsId}/rooms/${roomId}/unread`,
+      { token: alice.data.token },
+    );
+    expect(unreadAliceAfter.data.unreadCount).toBe(0);
+
+    // Bob sends another message
+    await api(
+      `/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`,
+      { method: 'POST', token: bob.data.token, body: { body: 'New message after read' } },
+    );
+
+    // Alice has 1 unread now
+    const unreadAliceFinal = await api<{ unreadCount: number }>(
+      `/api/v1/workspaces/${wsId}/rooms/${roomId}/unread`,
+      { token: alice.data.token },
+    );
+    expect(unreadAliceFinal.data.unreadCount).toBe(1);
+  });
 });
 
