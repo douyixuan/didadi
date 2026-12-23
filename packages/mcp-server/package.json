@@ -1,0 +1,32 @@
+{
+  "name": "@didadi/mcp-server",
+  "version": "1.0.0-alpha.1",
+  "description": "Model Context Protocol (MCP) server adapter for Didadi workspaces",
+  "type": "module",
+  "bin": {
+    "didadi-mcp": "./bin/didadi-mcp.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "clean": "rm -rf dist"
+  },
+  "dependencies": {
+    "@didadi/agent-sdk": "workspace:*",
+    "@didadi/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

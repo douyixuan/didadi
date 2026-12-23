@@ -595,6 +595,34 @@ export async function createServer(config: ServerConfig): Promise<{
     },
   );
 
+  app.get('/api/v1/agent/rooms', async (req) => {
+    const agent = service.authenticateAgent(bearerToken(req));
+    return { rooms: service.listRoomsAsAgent(agent) };
+  });
+
+  app.get<{ Params: { roomId: string }; Querystring: { limit?: string } }>(
+    '/api/v1/agent/rooms/:roomId/messages',
+    async (req) => {
+      const agent = service.authenticateAgent(bearerToken(req));
+      const limit = req.query.limit ? Number.parseInt(req.query.limit, 10) : 50;
+      return { messages: service.listRoomMessagesAsAgent(agent, req.params.roomId, limit) };
+    },
+  );
+
+  app.post<{ Params: { roomId: string } }>(
+    '/api/v1/agent/rooms/:roomId/messages',
+    async (req, reply) => {
+      const agent = service.authenticateAgent(bearerToken(req));
+      const input = parseBody(SendMessageInputSchema, req.body);
+      const message = service.postMessageAsAgent(agent, req.params.roomId, input);
+      return reply.status(201).send({ message });
+    },
+  );
+
+  app.get<{ Querystring: { status?: string } }>('/api/v1/agent/tasks', async (req) => {
+    const agent = service.authenticateAgent(bearerToken(req));
+    return { tasks: service.listTasksAsAgent(agent, req.query.status) };
+  });
   app.post('/api/v1/agent/proposals', async (req, reply) => {
     const agent = service.authenticateAgent(bearerToken(req));
     const input = parseBody(CreateProposalInputSchema, req.body);

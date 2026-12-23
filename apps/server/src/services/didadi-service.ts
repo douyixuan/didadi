@@ -1453,6 +1453,86 @@ export class DidadiService {
     return this.createProposalInternal(agent.workspaceId, 'agent', agent.id, agent.name, input);
   }
 
+  listRoomsAsAgent(agent: Agent): Room[] {
+    return [...this.rooms.values()]
+      .filter((r) => r.workspaceId === agent.workspaceId && this.hasRoomGrant(agent.workspaceId, agent.id, r.id, 'read'))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  listRoomMessagesAsAgent(agent: Agent, roomId: string, limit = 50): Message[] {
+    const room = this.requireRoom(agent.workspaceId, roomId);
+    this.requireGrant(agent.workspaceId, agent.id, 'room', room.id, 'read');
+    const max = Math.min(Math.max(1, limit), 200);
+    return [...this.messages.values()]
+      .filter((m) => m.workspaceId === agent.workspaceId && m.roomId === room.id)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .slice(-max);
+  }
+
+  postMessageAsAgent(agent: Agent, roomId: string, input: SendMessageInput): Message {
+    const room = this.requireRoom(agent.workspaceId, roomId);
+    this.requireGrant(agent.workspaceId, agent.id, 'room', room.id, 'write');
+
+    if (input.replyToMessageId) {
+      const quoted = this.messages.get(input.replyToMessageId);
+      if (!quoted || quoted.workspaceId !== agent.workspaceId || quoted.roomId !== room.id) {
+        throw new AppError(404, 'MESSAGE_NOT_FOUND', 'Quoted message not found in this room.');
+      }
+    }
+
+    if (input.threadRootId) {
+      const threadRoot = this.messages.get(input.threadRootId);
+      if (!threadRoot || threadRoot.workspaceId !== agent.workspaceId || threadRoot.roomId !== room.id) {
+        throw new AppError(404, 'THREAD_NOT_FOUND', 'Thread root message not found in this room.');
+      }
+    }
+
+    const message: Message = {
+      id: randomUUID(),
+      workspaceId: agent.workspaceId,
+      roomId: room.id,
+      threadRootId: input.threadRootId ?? null,
+      replyToMessageId: input.replyToMessageId ?? null,
+      senderKind: 'agent',
+      senderId: agent.id,
+      senderName: agent.name,
+      body: input.body,
+      mentions: input.mentions ?? [],
+      metadata: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.messages.set(message.id, message);
+    this.hub.publish({ type: 'message.created', workspaceId: agent.workspaceId, message });
+    this.recordAudit(agent.workspaceId, 'agent', agent.id, 'message.send', 'message', message.id, {
+      roomId: room.id,
+    });
+    return message;
+  }
+
+  listTasksAsAgent(agent: Agent, status?: string): Task[] {
+    return [...this.tasks.values()]
+      .filter((t) => {
+        if (t.workspaceId !== agent.workspaceId) return false;
+        if (status && t.status !== status) return false;
+        return t.agentId === agent.id || t.agentId === null || t.status === 'queued';
+      })
+      .map((t) => this.toPublicTask(t))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  private hasRoomGrant(workspaceId: string, agentId: string, roomId: string, action: GrantAction): boolean {
+    const now = Date.now();
+    for (const grant of this.grants.values()) {
+      if (grant.workspaceId !== workspaceId || grant.agentId !== agentId) continue;
+      if (grant.revokedAt) continue;
+      if (grant.expiresAt && new Date(grant.expiresAt).getTime() <= now) continue;
+      if (grant.scope !== 'room') continue;
+      if (!grant.actions.includes(action)) continue;
+      if (grant.resource === '*' || grant.resource === roomId) return true;
+    }
+    return false;
+  }
+
   // --- Internal Helpers ---
 
   private async createProposalInternal(

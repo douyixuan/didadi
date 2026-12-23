@@ -316,6 +316,25 @@ importers:
         specifier: ^3.1.1
         version: 3.2.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)
 
+  packages/mcp-server:
+    dependencies:
+      '@didadi/agent-sdk':
+        specifier: workspace:*
+        version: link:../agent-sdk
+      '@didadi/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+    devDependencies:
+      '@types/node':
+        specifier: ^22.13.10
+        version: 22.20.8
+      typescript:
+        specifier: ^5.8.2
+        version: 5.9.3
+      vitest:
+        specifier: ^3.1.1
+        version: 3.2.7(@types/node@22.20.8)(jiti@2.7.0)(lightningcss@1.33.0)(tsx@4.23.15)
+
   packages/protocol:
     dependencies:
       zod:

@@ -10,7 +10,10 @@ import type {
   DocumentSnapshot,
   FailTaskInput,
   GitRepoBinding,
+  Message,
   ReportTaskProgressInput,
+  Room,
+  SendMessageInput,
   Task,
 } from '@didadi/protocol';
 
@@ -114,6 +117,47 @@ export class DidadiAgentClient {
       'GET',
       `/api/v1/agent/repos/${encodeURIComponent(repoId)}/file?${params.toString()}`,
     );
+  }
+
+  async listRooms(): Promise<Room[]> {
+    const res = await this.request<{ rooms: Room[] }>('GET', '/api/v1/agent/rooms');
+    return res.rooms;
+  }
+
+  async readRoomMessages(roomId: string, limit?: number): Promise<Message[]> {
+    const query = limit !== undefined ? `?limit=${limit}` : '';
+    const res = await this.request<{ messages: Message[] }>(
+      'GET',
+      `/api/v1/agent/rooms/${encodeURIComponent(roomId)}/messages${query}`,
+    );
+    return res.messages;
+  }
+
+  async postMessage(
+    roomId: string,
+    input: {
+      body: string;
+      mentions?: string[];
+      replyToMessageId?: string | null;
+      threadRootId?: string | null;
+      idempotencyKey?: string;
+    },
+  ): Promise<Message> {
+    const res = await this.request<{ message: Message }>(
+      'POST',
+      `/api/v1/agent/rooms/${encodeURIComponent(roomId)}/messages`,
+      {
+        ...input,
+        mentions: input.mentions ?? [],
+      },
+    );
+    return res.message;
+  }
+
+  async listTasks(status?: string): Promise<Task[]> {
+    const query = status ? `?status=${encodeURIComponent(status)}` : '';
+    const res = await this.request<{ tasks: Task[] }>('GET', `/api/v1/agent/tasks${query}`);
+    return res.tasks;
   }
 
   /**
