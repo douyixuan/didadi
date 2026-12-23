@@ -6,6 +6,7 @@ import {
   CompleteTaskInputSchema,
   CreateDocumentCommentInputSchema,
   CreateDocumentInputSchema,
+  CreateDocumentFromMessagesInputSchema,
   CreateGitRepoBindingSchema,
   CreateGrantInputSchema,
   CreateProposalInputSchema,
@@ -291,6 +292,16 @@ export async function createServer(config: ServerConfig): Promise<{
     const document = await service.createDocument(user, req.params.workspaceId, input);
     return reply.status(201).send({ document });
   });
+
+  app.post<{ Params: { workspaceId: string } }>(
+    '/api/v1/workspaces/:workspaceId/documents/from-messages',
+    async (req, reply) => {
+      const user = service.authenticateUser(bearerToken(req));
+      const input = parseBody(CreateDocumentFromMessagesInputSchema, req.body);
+      const document = await service.createDocumentFromMessages(user, req.params.workspaceId, input);
+      return reply.status(201).send({ document });
+    },
+  );
 
   app.get<{
     Params: { workspaceId: string; documentId: string };

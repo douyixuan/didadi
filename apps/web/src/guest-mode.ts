@@ -590,6 +590,45 @@ export const guestApi = {
     return { document: { ...summary, content } satisfies DocumentSnapshot };
   },
 
+  createDocumentFromMessages: async (
+    wsId: string,
+    path: string,
+    roomId: string,
+    messageIds: string[],
+  ) => {
+    const state = loadState();
+    const room = state.rooms.find((r) => r.id === roomId && r.workspaceId === wsId);
+    if (!room) throw new Error('Room not found');
+
+    const selectedMessages = state.messages
+      .filter((m) => messageIds.includes(m.id) && m.roomId === roomId && m.workspaceId === wsId)
+      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+
+    if (selectedMessages.length !== messageIds.length) {
+      throw new Error('One or more selected messages were not found in this room');
+    }
+
+    const docTitle = path.replace(/\.md$/, '').split('/').pop() ?? path;
+    const formattedDate = new Date().toISOString().split('T')[0];
+
+    const messageLines = selectedMessages.map((m) => {
+      return `### ${m.senderName} (${m.createdAt})\n\n${m.body}`;
+    });
+
+    const content = [
+      `# ${docTitle}`,
+      ``,
+      `*Materialized from #${room.name} on ${formattedDate}.*`,
+      ``,
+      `---`,
+      ``,
+      messageLines.join('\n\n'),
+      ``,
+    ].join('\n');
+
+    return guestApi.createDocument(wsId, path, content, roomId);
+  },
+
   readDocument: async (_wsId: string, docId: string, commit?: string) => {
     const rec = loadState().documents[docId];
     if (!rec) throw new Error('Document not found');

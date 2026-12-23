@@ -14,6 +14,7 @@ import type {
   CompleteTaskInput,
   CreateDocumentCommentInput,
   CreateDocumentInput,
+  CreateDocumentFromMessagesInput,
   CreateGrantInput,
   CreateProposalInput,
   CreateRoomInput,
@@ -553,6 +554,71 @@ export class DidadiService {
     });
 
     return { ...doc, content: written.content };
+  }
+
+  async createDocumentFromMessages(
+    actor: User,
+    workspaceId: string,
+    input: CreateDocumentFromMessagesInput,
+  ): Promise<DocumentSnapshot> {
+    this.requireWriter(actor.id, workspaceId);
+    const room = this.rooms.get(input.roomId);
+    if (!room || room.workspaceId !== workspaceId) {
+      throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found in this workspace');
+    }
+
+    const opKey = `${workspaceId}:${input.operationId}`;
+    const existingOp = this.documentOps.get(opKey);
+    if (existingOp) {
+      return this.readDocument(actor, workspaceId, existingOp.documentId);
+    }
+
+    // Canonical message validation: fetch from server storage, ensure each belongs to the room and workspace
+    const selectedMessages: Message[] = [];
+    for (const msgId of input.messageIds) {
+      const msg = this.messages.get(msgId);
+      if (!msg || msg.workspaceId !== workspaceId || msg.roomId !== input.roomId) {
+        throw new AppError(
+          400,
+          'INVALID_MESSAGES',
+          `Message ${msgId} does not exist or does not belong to room #${room.name}`,
+        );
+      }
+      selectedMessages.push(msg);
+    }
+
+    // Sort by createdAt ascending for deterministic narrative order
+    selectedMessages.sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+    );
+
+    const docTitle = input.path.replace(/\.md$/, '').split('/').pop() ?? input.path;
+    const formattedDate = new Date().toISOString().split('T')[0];
+
+    const messageLines = selectedMessages.map((m) => {
+      return `### ${m.senderName} (${m.createdAt})\n\n${m.body}`;
+    });
+
+    const content = [
+      `# ${docTitle}`,
+      ``,
+      `*Materialized from #${room.name} on ${formattedDate}.*`,
+      ``,
+      `---`,
+      ``,
+      messageLines.join('\n\n'),
+      ``,
+    ].join('\n');
+
+    const firstMsgId = selectedMessages[0]?.id;
+
+    return this.createDocument(actor, workspaceId, {
+      path: input.path,
+      content,
+      roomId: input.roomId,
+      sourceMessageId: firstMsgId,
+      operationId: input.operationId,
+    });
   }
 
   listDocuments(actor: User, workspaceId: string): DocumentSummary[] {

@@ -183,6 +183,22 @@ export const api = {
           body: { path, content, roomId: roomId ?? null, operationId: crypto.randomUUID() },
         }),
 
+  createDocumentFromMessages: (
+    wsId: string,
+    path: string,
+    roomId: string,
+    messageIds: string[],
+  ) =>
+    isGuestMode()
+      ? guestApi.createDocumentFromMessages(wsId, path, roomId, messageIds)
+      : req<{ document: DocumentSnapshot }>(
+          `/api/v1/workspaces/${wsId}/documents/from-messages`,
+          {
+            method: 'POST',
+            body: { path, roomId, messageIds, operationId: crypto.randomUUID() },
+          },
+        ),
+
   readDocument: (wsId: string, docId: string, commit?: string) =>
     isGuestMode()
       ? guestApi.readDocument(wsId, docId, commit)

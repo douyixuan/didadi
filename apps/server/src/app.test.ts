@@ -842,5 +842,104 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     );
     expect(unreadAliceFinal.data.unreadCount).toBe(1);
   });
+
+  it('materializes selected messages into a Git-backed Markdown document with bidirectional source links and idempotency', async () => {
+    const userRes = await api<{ token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'author@example.com', displayName: 'Doc Author', password: 'password123' },
+    });
+    const token = userRes.data.token;
+
+    const wsRes = await api<{ workspace: { id: string }; defaultRoom: { id: string } }>('/api/v1/workspaces', {
+      method: 'POST',
+      token,
+      body: { name: 'Doc Workspace', slug: 'doc-workspace' },
+    });
+    const wsId = wsRes.data.workspace.id;
+    const roomId = wsRes.data.defaultRoom.id;
+
+    // Send 3 messages
+    const m1 = await api<{ message: { id: string } }>(`/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`, {
+      method: 'POST',
+      token,
+      body: { body: 'First discussion point: we need Git CAS architecture.' },
+    });
+    const m2 = await api<{ message: { id: string } }>(`/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`, {
+      method: 'POST',
+      token,
+      body: { body: 'Second discussion point: external agents should use proposals.' },
+    });
+    const m3 = await api<{ message: { id: string } }>(`/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`, {
+      method: 'POST',
+      token,
+      body: { body: 'Third discussion point: human in the loop must accept or reject.' },
+    });
+
+    const opId = 'op-doc-from-messages-1';
+
+    // Materialize into document
+    const createRes = await api<{
+      document: {
+        id: string;
+        path: string;
+        sourceMessageId: string | null;
+        content: string;
+        headCommit: string;
+      };
+    }>(`/api/v1/workspaces/${wsId}/documents/from-messages`, {
+      method: 'POST',
+      token,
+      body: {
+        path: 'rfcs/architecture-rfc.md',
+        roomId,
+        messageIds: [m2.data.message.id, m1.data.message.id, m3.data.message.id], // out-of-order input
+        operationId: opId,
+      },
+    });
+
+    expect(createRes.status).toBe(201);
+    expect(createRes.data.document.path).toBe('rfcs/architecture-rfc.md');
+    // Verifies sourceMessageId points to the first chronological message (m1)
+    expect(createRes.data.document.sourceMessageId).toBe(m1.data.message.id);
+    expect(createRes.data.document.content).toContain('First discussion point');
+    expect(createRes.data.document.content).toContain('Second discussion point');
+    expect(createRes.data.document.content).toContain('Third discussion point');
+    expect(createRes.data.document.content).toContain('Materialized from #');
+
+    // Verify idempotency
+    const retryRes = await api<{ document: { id: string; headCommit: string } }>(
+      `/api/v1/workspaces/${wsId}/documents/from-messages`,
+      {
+        method: 'POST',
+        token,
+        body: {
+          path: 'rfcs/architecture-rfc.md',
+          roomId,
+          messageIds: [m1.data.message.id, m2.data.message.id],
+          operationId: opId,
+        },
+      },
+    );
+    expect(retryRes.status).toBe(201);
+    expect(retryRes.data.document.id).toBe(createRes.data.document.id);
+    expect(retryRes.data.document.headCommit).toBe(createRes.data.document.headCommit);
+
+    // Verify rejection of invalid message IDs
+    const badRes = await api(
+      `/api/v1/workspaces/${wsId}/documents/from-messages`,
+      {
+        method: 'POST',
+        token,
+        body: {
+          path: 'rfcs/bad.md',
+          roomId,
+          messageIds: ['00000000-0000-4000-8000-000000000099'],
+          operationId: 'op-bad-1',
+        },
+      },
+    );
+    expect(badRes.status).toBe(400);
+  });
 });
+
 
