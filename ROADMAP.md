@@ -23,14 +23,14 @@ Didadi evolves in focused, verifiable milestones. Every feature must connect to 
 - [ ] Rich block Markdown editor (Milkdown/ProseMirror) with per-block source preservation & local draft recovery
 - [ ] Full-text search across messages and Git Markdown documents (PostgreSQL FTS / `tsvector`)
 - [ ] File attachments with server-side authorization and safe download headers
-- [ ] Message quotes, unread markers & read receipts across devices
+- [x] Message quotes, unread markers & read receipts across devices
 - [ ] "Create document from selected messages" with bidirectional source-thread links
 - [ ] Responsive desktop + mobile web experience
 
 ## Phase 3 — Developer & Git Repository Workflow
 *Connecting external codebases with least-privilege citations.*
 
-- [ ] Bind external GitHub / GitLab / self-hosted Git repositories (read-only by default, server-held credentials)
+- [x] Bind external GitHub / GitLab / self-hosted Git repositories (read-only by default, server-held credentials)
 - [ ] Immutable file/line-range & commit citations in discussions and documents
 - [ ] Scoped Agent repository read grants (`repo + fixed commit + path prefix + expiry`)
 - [ ] Elevated explicit grants for branch creation & Pull Request proposals
