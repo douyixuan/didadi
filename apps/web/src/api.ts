@@ -124,17 +124,35 @@ export const api = {
           body: { name, kind: 'channel' },
         }),
 
-  listMessages: (wsId: string, roomId: string) =>
+  listMessages: (wsId: string, roomId: string, threadRootId?: string) =>
     isGuestMode()
-      ? guestApi.listMessages(wsId, roomId)
-      : req<{ messages: Message[] }>(`/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`),
+      ? guestApi.listMessages(wsId, roomId, threadRootId)
+      : req<{ messages: Message[] }>(
+          `/api/v1/workspaces/${wsId}/rooms/${roomId}/messages${
+            threadRootId ? `?threadRootId=${encodeURIComponent(threadRootId)}` : ''
+          }`,
+        ),
 
-  sendMessage: (wsId: string, roomId: string, body: string, mentions: string[] = []) =>
+  sendMessage: (
+    wsId: string,
+    roomId: string,
+    body: string,
+    mentions: string[] = [],
+    options?: { threadRootId?: string | null; replyToMessageId?: string | null },
+  ) =>
     isGuestMode()
-      ? guestApi.sendMessage(wsId, roomId, body, mentions)
+      ? guestApi.sendMessage(wsId, roomId, body, mentions, options)
       : req<{ message: Message; createdTasks: Task[] }>(
           `/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`,
-          { method: 'POST', body: { body, mentions } },
+          {
+            method: 'POST',
+            body: {
+              body,
+              mentions,
+              ...(options?.threadRootId ? { threadRootId: options.threadRootId } : {}),
+              ...(options?.replyToMessageId ? { replyToMessageId: options.replyToMessageId } : {}),
+            },
+          },
         ),
 
   listDocuments: (wsId: string) =>

@@ -324,11 +324,26 @@ export class DidadiService {
       }
     }
 
+    if (input.replyToMessageId) {
+      const quoted = this.messages.get(input.replyToMessageId);
+      if (!quoted || quoted.workspaceId !== workspaceId || quoted.roomId !== room.id) {
+        throw new AppError(404, 'MESSAGE_NOT_FOUND', 'Quoted message not found in this room.');
+      }
+    }
+
+    if (input.threadRootId) {
+      const threadRoot = this.messages.get(input.threadRootId);
+      if (!threadRoot || threadRoot.workspaceId !== workspaceId || threadRoot.roomId !== room.id) {
+        throw new AppError(404, 'THREAD_NOT_FOUND', 'Thread root message not found in this room.');
+      }
+    }
+
     const message: Message = {
       id: randomUUID(),
       workspaceId,
       roomId: room.id,
       threadRootId: input.threadRootId ?? null,
+      replyToMessageId: input.replyToMessageId ?? null,
       senderKind: 'human',
       senderId: actor.id,
       senderName: actor.displayName,
@@ -1231,6 +1246,7 @@ export class DidadiService {
       workspaceId: task.workspaceId,
       roomId: task.roomId,
       threadRootId: task.threadRootId ?? task.sourceMessageId,
+      replyToMessageId: task.sourceMessageId,
       senderKind: 'agent',
       senderId: agent.id,
       senderName: agent.name,
