@@ -46,4 +46,18 @@ describe('Responsive Layout & Mobile Drawer States', () => {
     expect(getMainClass('room')).toContain('md:flex');
     expect(getRoomClass('document')).toContain('md:flex');
   });
+
+  it('gates automatic read marking on room visibility', () => {
+    function shouldMarkRoomRead(innerWidth: number, mobileTab: 'room' | 'document'): boolean {
+      return innerWidth >= 768 || mobileTab === 'room';
+    }
+
+    // On mobile (< 768px), only mark read if room tab is active
+    expect(shouldMarkRoomRead(375, 'document')).toBe(false);
+    expect(shouldMarkRoomRead(375, 'room')).toBe(true);
+
+    // On desktop (>= 768px), room is always visible and marked read regardless of mobileTab state
+    expect(shouldMarkRoomRead(1024, 'document')).toBe(true);
+    expect(shouldMarkRoomRead(1024, 'room')).toBe(true);
+  });
 });

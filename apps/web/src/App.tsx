@@ -200,10 +200,18 @@ export function App() {
     const wsId = activeWs.id;
     const roomId = activeRoom.id;
     api.listMessages(wsId, roomId).then((r) => setMessages(r.messages));
+  }, [activeWs, activeRoom]);
+
+  useEffect(() => {
+    if (!activeWs || !activeRoom) return;
+    const isVisible = typeof window === 'undefined' || window.innerWidth >= 768 || mobileTab === 'room';
+    if (!isVisible) return;
+    const wsId = activeWs.id;
+    const roomId = activeRoom.id;
     api.markRoomRead(wsId, roomId).then(() => {
       setUnreadCounts((prev) => ({ ...prev, [roomId]: 0 }));
     }).catch(console.error);
-  }, [activeWs, activeRoom]);
+  }, [activeWs, activeRoom, mobileTab]);
 
   useEffect(() => {
     if (!activeWs || !activeRoom || !activeThreadRoot) {
