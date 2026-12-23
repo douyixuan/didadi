@@ -12,6 +12,7 @@ import {
   Hash,
   History,
   LogOut,
+  Menu,
   MessageSquare,
   Pencil,
   Plus,
@@ -97,6 +98,8 @@ export function App() {
   const [isDocFromMessagesModalOpen, setIsDocFromMessagesModalOpen] = useState(false);
   const [docFromMessagesPath, setDocFromMessagesPath] = useState('');
   const [docFromMessagesError, setDocFromMessagesError] = useState<string | null>(null);
+  const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
+  const [mobileTab, setMobileTab] = useState<'room' | 'document'>('room');
 
   useEffect(() => {
     if (!getStoredToken() && !isGuestMode()) return;
@@ -289,6 +292,8 @@ export function App() {
     setPreviewContent(null);
     setShowDiff(false);
     setStashedDraft(null);
+    setMobileTab('document');
+    setIsMobileDrawerOpen(false);
 
     const savedDraft = user ? loadDraft(user.id, wsId, doc.id) : null;
     if (savedDraft && savedDraft.content !== document.content) {
@@ -619,6 +624,14 @@ export function App() {
       )}
       <header className="flex items-center justify-between border-b border-slate-800 bg-slate-900 px-4 py-2.5">
         <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setIsMobileDrawerOpen(true)}
+            className="md:hidden rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+            aria-label="Open navigation drawer"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
           <span className="font-semibold tracking-tight text-indigo-400">Didadi</span>
           <select
             value={activeWs?.id ?? ''}
@@ -680,9 +693,133 @@ export function App() {
           </button>
         </div>
       ) : (
-        <div className="grid flex-1 grid-cols-12 overflow-hidden">
-          {/* Left Navigation */}
-          <aside className="col-span-3 flex flex-col gap-5 overflow-y-auto border-r border-slate-800 bg-slate-900/60 p-4">
+        <>
+          <div className="flex flex-1 flex-col overflow-hidden md:grid md:grid-cols-12">
+          {/* Mobile Navigation Drawer */}
+          {isMobileDrawerOpen && (
+            <div className="fixed inset-0 z-50 flex md:hidden">
+              <div
+                className="fixed inset-0 bg-black/60 backdrop-blur-xs"
+                onClick={() => setIsMobileDrawerOpen(false)}
+              />
+              <aside className="relative flex w-72 flex-col gap-5 overflow-y-auto border-r border-slate-800 bg-slate-900 p-4 shadow-2xl">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                  <span className="font-semibold text-slate-200">Navigation</span>
+                  <button
+                    type="button"
+                    onClick={() => setIsMobileDrawerOpen(false)}
+                    className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                    aria-label="Close navigation drawer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <section>
+                  <div className="mb-2 flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    <span>Git Documents</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMobileDrawerOpen(false);
+                        void handleCreateDocument();
+                      }}
+                      className="hover:text-white"
+                    >
+                      <Plus className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <ul className="space-y-1">
+                    {documents.map((doc) => (
+                      <li key={doc.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void handleOpenDocument(doc);
+                            setMobileTab('document');
+                            setIsMobileDrawerOpen(false);
+                          }}
+                          className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm ${
+                            activeDoc?.id === doc.id ? 'bg-indigo-600/20 text-indigo-300' : 'hover:bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          <FileText className="h-4 w-4 shrink-0" />
+                          <span className="truncate">{doc.path}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+
+                <section>
+                  <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Rooms
+                  </div>
+                  <ul className="space-y-1">
+                    {rooms.map((room) => (
+                      <li key={room.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveRoom(room);
+                            setMobileTab('room');
+                            setIsMobileDrawerOpen(false);
+                            setReplyToMessage(null);
+                            setActiveThreadRoot(null);
+                            setThreadReplyText('');
+                            setThreadReplies([]);
+                          }}
+                          className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm ${
+                            activeRoom?.id === room.id ? 'bg-slate-800 text-white' : 'text-slate-300 hover:bg-slate-800/60'
+                          }`}
+                        >
+                          <Hash className="h-4 w-4 shrink-0 text-slate-500" />
+                          <span className="truncate">{room.name}</span>
+                          {Boolean(unreadCounts[room.id]) && (
+                            <span className="ml-auto rounded-full bg-indigo-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                              {unreadCounts[room.id]}
+                            </span>
+                          )}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+
+                <section>
+                  <div className="mb-2 flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    <span>External Agents</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMobileDrawerOpen(false);
+                        void handleRegisterAgent();
+                      }}
+                      className="hover:text-white"
+                    >
+                      <Plus className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <ul className="space-y-1.5">
+                    {agents.map((ag) => (
+                      <li key={ag.id} className="flex items-center justify-between rounded-md bg-slate-950/60 px-2.5 py-1.5 text-xs">
+                        <span className="flex items-center gap-2">
+                          <Bot className="h-3.5 w-3.5 text-indigo-400" />
+                          {ag.name}
+                        </span>
+                        <span className={ag.online ? 'text-emerald-400' : 'text-slate-500'}>
+                          {ag.online ? 'online' : 'offline'}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              </aside>
+            </div>
+          )}
+
+          {/* Desktop Left Navigation */}
+          <aside className="hidden md:flex md:col-span-3 lg:col-span-3 flex-col gap-5 overflow-y-auto border-r border-slate-800 bg-slate-900/60 p-4">
             <section>
               <div className="mb-2 flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-400">
                 <span>Git Documents</span>
@@ -765,7 +902,9 @@ export function App() {
           </aside>
 
           {/* Center Document & Proposals Pane */}
-          <main className="col-span-5 flex flex-col overflow-hidden border-r border-slate-800">
+          <main className={`flex flex-col overflow-hidden border-r border-slate-800 ${
+            mobileTab === 'document' ? 'flex-1 md:flex md:col-span-5 lg:col-span-5' : 'hidden md:flex md:col-span-5 lg:col-span-5'
+          }`}>
             {activeDoc ? (
               <>
                 <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5">
@@ -1199,7 +1338,9 @@ export function App() {
           </main>
 
           {/* Right Discussion & Tasks Pane */}
-          <section className="col-span-4 flex flex-col overflow-hidden bg-slate-950/60">
+          <section className={`flex flex-col overflow-hidden bg-slate-950/60 ${
+            mobileTab === 'room' ? 'flex-1 md:flex md:col-span-4 lg:col-span-4' : 'hidden md:flex md:col-span-4 lg:col-span-4'
+          }`}>
             {activeThreadRoot ? (
               <div className="flex flex-1 flex-col overflow-hidden">
                 <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/80 px-4 py-2.5 text-sm font-medium">
@@ -1502,6 +1643,31 @@ export function App() {
             )}
           </section>
         </div>
+
+        {/* Mobile Bottom Navigation Bar */}
+        <nav className="flex md:hidden items-center justify-around border-t border-slate-800 bg-slate-900 px-4 py-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setMobileTab('room')}
+            className={`flex items-center gap-1.5 py-1 px-3 text-xs font-medium rounded-lg ${
+              mobileTab === 'room' ? 'text-indigo-400 bg-indigo-950/60' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <MessageSquare className="h-4 w-4" />
+            <span>#{activeRoom?.name ?? 'Room'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileTab('document')}
+            className={`flex items-center gap-1.5 py-1 px-3 text-xs font-medium rounded-lg ${
+              mobileTab === 'document' ? 'text-indigo-400 bg-indigo-950/60' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <FileText className="h-4 w-4" />
+            <span className="truncate max-w-[120px]">{activeDoc?.path ? activeDoc.path.split('/').pop() : 'Document'}</span>
+          </button>
+        </nav>
+      </>
       )}
       {isMoveModalOpen && activeDoc && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
