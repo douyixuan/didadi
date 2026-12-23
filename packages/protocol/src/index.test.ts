@@ -5,6 +5,7 @@ import {
   CreateGitRepoBindingSchema,
   CodeCitationSchema,
   GitRepoBindingSchema,
+  AgentRepoFileSchema,
   MarkRoomReadInputSchema,
   RealtimeEventSchema,
   ResolveCitationInputSchema,
@@ -154,5 +155,17 @@ describe('@didadi/protocol schemas', () => {
     });
     expect(citation.snippet).toBe('line2');
     expect(citation.permalink).toContain('#L10-L15');
+  });
+
+  it('validates AgentRepoFileSchema', () => {
+    const valid = AgentRepoFileSchema.parse({
+      repoId: '550e8400-e29b-41d4-a716-446655440000',
+      path: 'docs/spec.md',
+      commitSha: 'a'.repeat(40),
+      blobSha: 'b'.repeat(40),
+      content: '# Spec\nDetails',
+    });
+    expect(valid.path).toBe('docs/spec.md');
+    expect(valid.commitSha).toHaveLength(40);
   });
 });

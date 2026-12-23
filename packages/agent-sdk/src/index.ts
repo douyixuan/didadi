@@ -1,5 +1,6 @@
 import type {
   Agent,
+  AgentRepoFile,
   ClaimedTask,
   CompleteTaskInput,
   CreateDocumentCommentInput,
@@ -8,6 +9,7 @@ import type {
   DocumentProposal,
   DocumentSnapshot,
   FailTaskInput,
+  GitRepoBinding,
   ReportTaskProgressInput,
   Task,
 } from '@didadi/protocol';
@@ -85,6 +87,32 @@ export class DidadiAgentClient {
       'POST',
       `/api/v1/agent/documents/${encodeURIComponent(documentId)}/comments`,
       input,
+    );
+  }
+
+  async listRepos(): Promise<GitRepoBinding[]> {
+    const res = await this.request<{ repos: GitRepoBinding[] }>('GET', '/api/v1/agent/repos');
+    return res.repos;
+  }
+
+  async getRepo(repoId: string): Promise<GitRepoBinding> {
+    const res = await this.request<{ repo: GitRepoBinding }>(
+      'GET',
+      `/api/v1/agent/repos/${encodeURIComponent(repoId)}`,
+    );
+    return res.repo;
+  }
+
+  async readRepoFile(
+    repoId: string,
+    path: string,
+    commitSha?: string,
+  ): Promise<AgentRepoFile> {
+    const params = new URLSearchParams({ path });
+    if (commitSha) params.set('commit', commitSha);
+    return this.request<AgentRepoFile>(
+      'GET',
+      `/api/v1/agent/repos/${encodeURIComponent(repoId)}/file?${params.toString()}`,
     );
   }
 

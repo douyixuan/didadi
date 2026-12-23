@@ -9,6 +9,7 @@ import {
 } from '@didadi/git-engine';
 import type {
   Agent,
+  AgentRepoFile,
   AuditEvent,
   ClaimedTask,
   CodeCitation,
@@ -1855,6 +1856,130 @@ export class DidadiService {
       snippet,
       permalink,
     };
+  }
+
+  listGitRepoBindingsAsAgent(agent: Agent): GitRepoBinding[] {
+    return [...this.gitRepoBindings.values()]
+      .filter((r) => r.workspaceId === agent.workspaceId && this.hasRepoGrant(agent.workspaceId, agent.id, r.id))
+      .map((r) => this.toPublicGitRepoBinding(r))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  getGitRepoBindingAsAgent(agent: Agent, repoId: string): GitRepoBinding {
+    const repo = this.gitRepoBindings.get(repoId);
+    if (!repo || repo.workspaceId !== agent.workspaceId) {
+      throw new AppError(404, 'REPO_NOT_FOUND', 'Git repository binding not found in workspace');
+    }
+    this.requireRepoGrant(agent.workspaceId, agent.id, repoId, undefined, 'read');
+    return this.toPublicGitRepoBinding(repo);
+  }
+
+  async readRepoFileAsAgent(
+    agent: Agent,
+    repoId: string,
+    rawPath: string,
+    commitSha?: string,
+  ): Promise<AgentRepoFile> {
+    const repo = this.gitRepoBindings.get(repoId);
+    if (!repo || repo.workspaceId !== agent.workspaceId) {
+      throw new AppError(404, 'REPO_NOT_FOUND', 'Git repository binding not found in workspace');
+    }
+    const cleanPath = (rawPath ?? '').trim().replace(/^\/+/, '');
+    if (!cleanPath || cleanPath.includes('..')) {
+      throw new AppError(400, 'INVALID_PATH', 'Path must be a relative path within repository boundaries');
+    }
+
+    this.requireRepoGrant(agent.workspaceId, agent.id, repoId, cleanPath, 'read');
+
+    const git = this.getGitStore(agent.workspaceId);
+    try {
+      const res = await git.readBlobAtCommit(cleanPath, commitSha);
+      return {
+        repoId: repo.id,
+        path: cleanPath,
+        commitSha: res.commitSha,
+        blobSha: res.blobSha,
+        content: res.content,
+      };
+    } catch (err) {
+      if (err instanceof DocumentNotFoundError) {
+        throw new AppError(404, 'FILE_NOT_FOUND', `File ${cleanPath} not found`);
+      }
+      if (err instanceof InvalidDocumentPathError) {
+        throw new AppError(400, err.code, err.message);
+      }
+      throw err;
+    }
+  }
+
+  private hasRepoGrant(
+    workspaceId: string,
+    agentId: string,
+    repoId: string,
+    filePath?: string,
+    action: GrantAction = 'read',
+  ): boolean {
+    const now = Date.now();
+    const cleanPath = filePath ? filePath.trim().replace(/^\/+/, '') : undefined;
+    for (const grant of this.grants.values()) {
+      if (grant.workspaceId !== workspaceId || grant.agentId !== agentId) continue;
+      if (grant.revokedAt) continue;
+      if (grant.expiresAt && new Date(grant.expiresAt).getTime() <= now) continue;
+      if (grant.scope !== 'repository') continue;
+      if (!grant.actions.includes(action)) continue;
+
+      if (cleanPath === undefined) {
+        if (
+          grant.resource === '*' ||
+          grant.resource === repoId ||
+          grant.resource === `${repoId}:*` ||
+          grant.resource.startsWith(`${repoId}:`)
+        ) {
+          return true;
+        }
+      } else {
+        if (
+          grant.resource === '*' ||
+          grant.resource === repoId ||
+          grant.resource === `${repoId}:*`
+        ) {
+          return true;
+        }
+        if (grant.resource.startsWith(`${repoId}:`)) {
+          const prefix = grant.resource.slice(repoId.length + 1);
+          if (prefix === '*' || prefix === '') {
+            return true;
+          }
+          if (prefix.endsWith('/')) {
+            if (cleanPath.startsWith(prefix) || cleanPath === prefix.slice(0, -1)) {
+              return true;
+            }
+          } else {
+            if (cleanPath === prefix || cleanPath.startsWith(`${prefix}/`)) {
+              return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  private requireRepoGrant(
+    workspaceId: string,
+    agentId: string,
+    repoId: string,
+    filePath?: string,
+    action: GrantAction = 'read',
+  ): void {
+    if (!this.hasRepoGrant(workspaceId, agentId, repoId, filePath, action)) {
+      const target = filePath ? `${repoId}:${filePath}` : repoId;
+      throw new AppError(
+        403,
+        'GRANT_REQUIRED',
+        `Agent lacks active "${action}" grant for repository:${target}.`,
+      );
+    }
   }
 
   private toPublicGitRepoBinding(record: GitRepoBindingRecord): GitRepoBinding {

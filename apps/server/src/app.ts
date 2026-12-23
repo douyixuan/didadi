@@ -576,6 +576,25 @@ export async function createServer(config: ServerConfig): Promise<{
     return service.readDocumentAsAgent(agent, req.params.documentId);
   });
 
+  app.get('/api/v1/agent/repos', async (req) => {
+    const agent = service.authenticateAgent(bearerToken(req));
+    return { repos: service.listGitRepoBindingsAsAgent(agent) };
+  });
+
+  app.get<{ Params: { repoId: string } }>('/api/v1/agent/repos/:repoId', async (req) => {
+    const agent = service.authenticateAgent(bearerToken(req));
+    return { repo: service.getGitRepoBindingAsAgent(agent, req.params.repoId) };
+  });
+
+  app.get<{ Params: { repoId: string }; Querystring: { path?: string; commit?: string } }>(
+    '/api/v1/agent/repos/:repoId/file',
+    async (req) => {
+      const agent = service.authenticateAgent(bearerToken(req));
+      const path = req.query.path ?? '';
+      return service.readRepoFileAsAgent(agent, req.params.repoId, path, req.query.commit);
+    },
+  );
+
   app.post('/api/v1/agent/proposals', async (req, reply) => {
     const agent = service.authenticateAgent(bearerToken(req));
     const input = parseBody(CreateProposalInputSchema, req.body);
