@@ -442,4 +442,107 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     expect(() => loadConfig({ ENABLE_RATE_LIMIT: '1' as string })).toThrow();
     expect(() => loadConfig({ ENABLE_RATE_LIMIT: 'TRUE' as string })).toThrow();
   });
+
+  it('searches messages and Git documents with workspace isolation and scope filtering', async () => {
+    // 1. Register User 1 & User 2
+    const u1 = await api<{ user: { id: string }; token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'searcher1@example.com', displayName: 'Searcher One', password: 'password123' },
+    });
+    const u2 = await api<{ user: { id: string }; token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'searcher2@example.com', displayName: 'Searcher Two', password: 'password123' },
+    });
+
+    // 2. Create Workspace A and Workspace B
+    const wsA = await api<{ workspace: { id: string }; defaultRoom: { id: string } }>('/api/v1/workspaces', {
+      method: 'POST',
+      token: u1.data.token,
+      body: { name: 'Workspace Alpha', slug: 'ws-alpha' },
+    });
+    const wsB = await api<{ workspace: { id: string }; defaultRoom: { id: string } }>('/api/v1/workspaces', {
+      method: 'POST',
+      token: u2.data.token,
+      body: { name: 'Workspace Beta', slug: 'ws-beta' },
+    });
+
+    const wsAId = wsA.data.workspace.id;
+    const roomAId = wsA.data.defaultRoom.id;
+    const wsBId = wsB.data.workspace.id;
+    const roomBId = wsB.data.defaultRoom.id;
+
+    // 3. Post messages in Workspace A and B
+    await api(`/api/v1/workspaces/${wsAId}/rooms/${roomAId}/messages`, {
+      method: 'POST',
+      token: u1.data.token,
+      body: { body: 'We need to deploy PostgreSQL with high availability.' },
+    });
+    await api(`/api/v1/workspaces/${wsBId}/rooms/${roomBId}/messages`, {
+      method: 'POST',
+      token: u2.data.token,
+      body: { body: 'Confidential secret in Workspace Beta PostgreSQL.' },
+    });
+
+    // 4. Create document in Workspace A
+    await api(`/api/v1/workspaces/${wsAId}/documents`, {
+      method: 'POST',
+      token: u1.data.token,
+      body: {
+        path: 'rfc/database.md',
+        content: '# Database RFC\n\nChoosing PostgreSQL 16 for durable storage.\n\nEnd of RFC.\n',
+        roomId: roomAId,
+        operationId: 'op-search-doc-1',
+      },
+    });
+
+    // 5. Search Workspace A for 'postgresql' (case-insensitive)
+    const searchAll = await api<{
+      query: string;
+      total: number;
+      messages: Array<{ body: string; snippet: string }>;
+      documents: Array<{ path: string; snippet: string; lineNumber: number | null }>;
+    }>(`/api/v1/workspaces/${wsAId}/search?q=PostgreSQL&scope=all`, {
+      token: u1.data.token,
+    });
+
+    expect(searchAll.status).toBe(200);
+    expect(searchAll.data.total).toBe(2);
+    expect(searchAll.data.messages.length).toBe(1);
+    expect(searchAll.data.messages[0]!.body).toContain('deploy PostgreSQL');
+    expect(searchAll.data.documents.length).toBe(1);
+    expect(searchAll.data.documents[0]!.path).toBe('rfc/database.md');
+    expect(searchAll.data.documents[0]!.lineNumber).toBe(3);
+    expect(searchAll.data.documents[0]!.snippet).toContain('PostgreSQL 16');
+
+    // 6. Scope filters
+    const searchMessagesOnly = await api<{ messages: unknown[]; documents: unknown[] }>(
+      `/api/v1/workspaces/${wsAId}/search?q=postgresql&scope=messages`,
+      { token: u1.data.token },
+    );
+    expect(searchMessagesOnly.status).toBe(200);
+    expect(searchMessagesOnly.data.messages.length).toBe(1);
+    expect(searchMessagesOnly.data.documents.length).toBe(0);
+
+    const searchDocsOnly = await api<{ messages: unknown[]; documents: unknown[] }>(
+      `/api/v1/workspaces/${wsAId}/search?q=postgresql&scope=documents`,
+      { token: u1.data.token },
+    );
+    expect(searchDocsOnly.status).toBe(200);
+    expect(searchDocsOnly.data.messages.length).toBe(0);
+    expect(searchDocsOnly.data.documents.length).toBe(1);
+
+    // 7. Workspace isolation: Workspace A search NEVER returns Workspace B results
+    const searchBetaSecret = await api<{ total: number }>(
+      `/api/v1/workspaces/${wsAId}/search?q=Confidential&scope=all`,
+      { token: u1.data.token },
+    );
+    expect(searchBetaSecret.status).toBe(200);
+    expect(searchBetaSecret.data.total).toBe(0);
+
+    // 8. Non-member access is rejected with 403
+    const forbiddenSearch = await api(`/api/v1/workspaces/${wsAId}/search?q=postgresql`, {
+      token: u2.data.token,
+    });
+    expect(forbiddenSearch.status).toBe(403);
+  });
 });

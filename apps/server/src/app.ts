@@ -17,6 +17,7 @@ import {
   RegisterInputSchema,
   ReportTaskProgressInputSchema,
   SaveDocumentInputSchema,
+  SearchQuerySchema,
   SendMessageInputSchema,
   UpdateDocumentCommentInputSchema,
   WorkspaceRoleSchema,
@@ -197,6 +198,17 @@ export async function createServer(config: ServerConfig): Promise<{
     );
     const member = service.addHumanMember(user, req.params.workspaceId, body.email, body.role);
     return reply.status(201).send({ member });
+  });
+
+  // --- Search ---
+
+  app.get<{
+    Params: { workspaceId: string };
+    Querystring: { q?: string; scope?: string; limit?: string | number };
+  }>('/api/v1/workspaces/:workspaceId/search', async (req) => {
+    const user = service.authenticateUser(bearerToken(req));
+    const query = parseBody(SearchQuerySchema, req.query);
+    return service.search(user, req.params.workspaceId, query);
   });
 
   // --- Rooms & Messages ---

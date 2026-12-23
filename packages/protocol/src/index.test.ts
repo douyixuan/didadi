@@ -3,6 +3,8 @@ import {
   CreateWorkspaceInputSchema,
   CreateGrantInputSchema,
   RealtimeEventSchema,
+  SearchQuerySchema,
+  SearchResultsSchema,
   SendMessageInputSchema,
 } from './index.js';
 
@@ -35,5 +37,30 @@ describe('@didadi/protocol schemas', () => {
       online: true,
     });
     expect(event.type).toBe('agent.presence');
+  });
+
+  it('validates search query and search results schemas', () => {
+    const query = SearchQuerySchema.parse({ q: 'architecture' });
+    expect(query.scope).toBe('all');
+    expect(query.limit).toBe(20);
+
+    const results = SearchResultsSchema.parse({
+      query: 'architecture',
+      scope: 'all',
+      total: 1,
+      messages: [
+        {
+          type: 'message',
+          roomId: '550e8400-e29b-41d4-a716-446655440000',
+          messageId: '550e8400-e29b-41d4-a716-446655440001',
+          senderName: 'Alice',
+          body: 'Check out the architecture doc',
+          snippet: 'Check out the architecture doc',
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      documents: [],
+    });
+    expect(results.total).toBe(1);
   });
 });
