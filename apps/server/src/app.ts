@@ -1,6 +1,6 @@
 import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { ZodError, type ZodTypeAny, z } from 'zod';
 import {
   CompleteTaskInputSchema,
@@ -41,9 +41,72 @@ export async function createServer(config: ServerConfig): Promise<{
   service: DidadiService;
   hub: RealtimeHub;
 }> {
-  const app = Fastify({ logger: config.nodeEnv !== 'test' });
+  const app = Fastify({
+    logger: config.nodeEnv !== 'test',
+    bodyLimit: config.maxBodySize ?? 1048576,
+  });
   const hub = new RealtimeHub();
   const service = new DidadiService({ dataDir: config.dataDir, hub });
+
+  // HTTP security headers per SECURITY.md
+  app.addHook('onSend', async (_req, reply) => {
+    reply.header('x-content-type-options', 'nosniff');
+    reply.header('x-frame-options', 'DENY');
+    reply.header('referrer-policy', 'strict-origin-when-cross-origin');
+  });
+
+  // Auth rate limiter state
+  interface RateLimitEntry {
+    count: number;
+    resetAt: number;
+  }
+  const authRateLimits = new Map<string, RateLimitEntry>();
+  const rateLimitMax = config.authRateLimitMax ?? 10;
+  const rateLimitWindowMs = config.authRateLimitWindowMs ?? 60000;
+  const rateLimitEnabled = config.enableRateLimit ?? true;
+
+  // Periodically clean up expired rate-limit entries to prevent memory growth
+  const cleanupTimer = rateLimitEnabled
+    ? setInterval(() => {
+        const now = Date.now();
+        for (const [key, entry] of authRateLimits.entries()) {
+          if (now > entry.resetAt) {
+            authRateLimits.delete(key);
+          }
+        }
+      }, rateLimitWindowMs)
+    : undefined;
+
+  if (cleanupTimer) {
+    cleanupTimer.unref?.();
+    app.addHook('onClose', async () => {
+      clearInterval(cleanupTimer);
+    });
+  }
+
+  function enforceAuthRateLimit(req: FastifyRequest, reply: FastifyReply): boolean {
+    if (!rateLimitEnabled) return true;
+    const ip = req.ip || '127.0.0.1';
+    const route = req.routeOptions?.url || req.url.split('?')[0];
+    const key = `${ip}:${route}`;
+    const now = Date.now();
+    const entry = authRateLimits.get(key);
+    if (!entry || now > entry.resetAt) {
+      authRateLimits.set(key, { count: 1, resetAt: now + rateLimitWindowMs });
+      return true;
+    }
+    if (entry.count >= rateLimitMax) {
+      const retryAfter = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+      reply.header('Retry-After', retryAfter.toString());
+      reply.status(429).send({
+        code: 'RATE_LIMIT_EXCEEDED',
+        message: 'Too many requests, please try again later.',
+      });
+      return false;
+    }
+    entry.count += 1;
+    return true;
+  }
 
   await app.register(cors, {
     origin: config.corsOrigin === '*' ? true : config.corsOrigin,
@@ -66,6 +129,14 @@ export async function createServer(config: ServerConfig): Promise<{
         issues: err.issues,
       });
     }
+    const statusCode = (err as { statusCode?: number }).statusCode;
+    const errorCode = (err as { code?: string }).code;
+    if (statusCode === 413 || errorCode === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+      return reply.status(413).send({
+        code: 'PAYLOAD_TOO_LARGE',
+        message: 'Request body exceeds size limit',
+      });
+    }
     app.log.error(err);
     return reply.status(500).send({ code: 'INTERNAL_ERROR', message: 'Internal server error' });
   });
@@ -77,11 +148,13 @@ export async function createServer(config: ServerConfig): Promise<{
   // --- Auth ---
 
   app.post('/api/v1/auth/register', async (req, reply) => {
+    if (!enforceAuthRateLimit(req, reply)) return;
     const input = parseBody(RegisterInputSchema, req.body);
     return reply.status(201).send(service.register(input));
   });
 
-  app.post('/api/v1/auth/login', async (req) => {
+  app.post('/api/v1/auth/login', async (req, reply) => {
+    if (!enforceAuthRateLimit(req, reply)) return;
     const input = parseBody(LoginInputSchema, req.body);
     return service.login(input);
   });
