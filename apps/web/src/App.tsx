@@ -98,6 +98,7 @@ export function App() {
   const [isDocFromMessagesModalOpen, setIsDocFromMessagesModalOpen] = useState(false);
   const [docFromMessagesPath, setDocFromMessagesPath] = useState('');
   const [docFromMessagesError, setDocFromMessagesError] = useState<string | null>(null);
+  const [commentError, setCommentError] = useState<string | null>(null);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<'room' | 'document'>('room');
 
@@ -296,6 +297,7 @@ export function App() {
     setHistory(revisions);
     setComments(docComments);
     setConflictDetails(null);
+    setCommentError(null);
     setPreviewRevision(null);
     setPreviewContent(null);
     setShowDiff(false);
@@ -323,14 +325,32 @@ export function App() {
   async function handleAddComment(e: React.FormEvent) {
     e.preventDefault();
     if (!activeWs || !activeDoc || !newComment.trim()) return;
-    const parsedLine = commentLine.trim() ? Number.parseInt(commentLine.trim(), 10) : undefined;
-    const lineStart = parsedLine && Number.isFinite(parsedLine) && parsedLine > 0 ? parsedLine : undefined;
-    await api.createDocumentComment(activeWs.id, activeDoc.id, newComment.trim(), {
-      lineStart,
-      lineEnd: lineStart,
-    });
-    setNewComment('');
-    setCommentLine('');
+    setCommentError(null);
+    const lineCount = activeDoc.content.split('\n').length;
+    let lineStart: number | undefined;
+
+    if (commentLine.trim()) {
+      const parsed = Number.parseInt(commentLine.trim(), 10);
+      if (!Number.isFinite(parsed) || parsed < 1 || parsed > lineCount) {
+        setCommentError(
+          `Line ${commentLine.trim()} is out of range. Document has ${lineCount} line${lineCount === 1 ? '' : 's'} (valid range: 1–${lineCount}).`,
+        );
+        return;
+      }
+      lineStart = parsed;
+    }
+
+    try {
+      await api.createDocumentComment(activeWs.id, activeDoc.id, newComment.trim(), {
+        lineStart,
+        lineEnd: lineStart,
+      });
+      setNewComment('');
+      setCommentLine('');
+      setCommentError(null);
+    } catch (err) {
+      setCommentError(err instanceof Error ? err.message : 'Failed to add comment');
+    }
   }
 
   async function handleMoveDocument() {
@@ -1312,28 +1332,40 @@ export function App() {
                         </div>
                       ))}
                   </div>
-                  <form onSubmit={handleAddComment} className="flex gap-1.5">
-                    <input
-                      type="number"
-                      min={1}
-                      placeholder="Line"
-                      value={commentLine}
-                      onChange={(e) => setCommentLine(e.target.value)}
-                      className="w-16 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Add a comment anchored to this Git commit..."
-                      value={newComment}
-                      onChange={(e) => setNewComment(e.target.value)}
-                      className="flex-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs"
-                    />
-                    <button
-                      type="submit"
-                      className="rounded-md bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-700"
-                    >
-                      Comment
-                    </button>
+                  <form onSubmit={handleAddComment} className="flex flex-col gap-1.5">
+                    <div className="flex gap-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        max={activeDoc.content.split('\n').length}
+                        placeholder="Line"
+                        value={commentLine}
+                        onChange={(e) => {
+                          setCommentLine(e.target.value);
+                          if (commentError) setCommentError(null);
+                        }}
+                        className="w-16 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Add a comment anchored to this Git commit..."
+                        value={newComment}
+                        onChange={(e) => {
+                          setNewComment(e.target.value);
+                          if (commentError) setCommentError(null);
+                        }}
+                        className="flex-1 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs"
+                      />
+                      <button
+                        type="submit"
+                        className="rounded-md bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-700"
+                      >
+                        Comment
+                      </button>
+                    </div>
+                    {commentError && (
+                      <p className="text-[11px] text-rose-400 font-medium">{commentError}</p>
+                    )}
                   </form>
                 </div>
               </>
