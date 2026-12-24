@@ -153,21 +153,28 @@ export class GitDocumentStore {
     return { path, content, commitSha: targetCommit, blobSha };
   }
 
-  async readBlobAtCommit(rawPath: string, commitSha: string): Promise<{ content: string; blobSha: string }> {
+  async readBlobAtCommit(
+    rawPath: string,
+    commitSha?: string,
+  ): Promise<{ content: string; blobSha: string; commitSha: string }> {
     await this.init();
-    if (!SHA_RE.test(commitSha)) {
-      throw new InvalidDocumentPathError(commitSha, 'Commit SHA must be 40 hex characters');
+    const targetCommit = commitSha ?? (await this.headCommit());
+    if (!targetCommit) {
+      throw new DocumentNotFoundError(rawPath);
+    }
+    if (!SHA_RE.test(targetCommit)) {
+      throw new InvalidDocumentPathError(targetCommit, 'Commit SHA must be 40 hex characters');
     }
     const cleanPath = rawPath.trim().replace(/^\/+/, '');
     if (!cleanPath || cleanPath.includes('..')) {
       throw new InvalidDocumentPathError(rawPath, 'Invalid path traversal');
     }
-    const blobSha = await this.blobAt(cleanPath, commitSha);
+    const blobSha = await this.blobAt(cleanPath, targetCommit);
     if (!blobSha) {
       throw new DocumentNotFoundError(cleanPath);
     }
     const content = await this.git(['cat-file', 'blob', blobSha]);
-    return { content, blobSha };
+    return { content, blobSha, commitSha: targetCommit };
   }
 
   async write(params: {
@@ -392,7 +399,7 @@ export class GitDocumentStore {
     if (!entry) return null;
     const match = /^100[67]44 blob ([0-9a-f]{40})\t/.exec(entry);
     if (!match?.[1]) {
-      throw new InvalidDocumentPathError(path, 'Only regular Git file blobs are supported');
+      throw new InvalidDocumentPathError(path, 'Only regular 100644/100744 blobs are supported');
     }
     return match[1];
   }

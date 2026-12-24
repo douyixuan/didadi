@@ -395,6 +395,15 @@ export const CodeCitationSchema = z.object({
 });
 export type CodeCitation = z.infer<typeof CodeCitationSchema>;
 
+export const AgentRepoFileSchema = z.object({
+  repoId: z.string().uuid(),
+  path: z.string().min(1),
+  commitSha: z.string().length(40),
+  blobSha: z.string().length(40),
+  content: z.string(),
+});
+export type AgentRepoFile = z.infer<typeof AgentRepoFileSchema>;
+
 export const TaskOutcomeSchema = z.object({
   summary: z.string().max(4000),
   proposalId: z.string().uuid().optional(),

@@ -1060,6 +1060,149 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     );
     expect(badRes.status).toBe(400);
   });
+
+  it('enforces scoped Agent repository read grants on bound Git repositories', async () => {
+    // 1. Register Alice and create workspace
+    const reg = await api<{ user: { id: string }; token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'repo-owner@example.com', displayName: 'Repo Owner Alice', password: 'password123' },
+    });
+    const aliceToken = reg.data.token;
+
+    const ws = await api<{ workspace: { id: string }; defaultRoom: { id: string } }>('/api/v1/workspaces', {
+      method: 'POST',
+      token: aliceToken,
+      body: { name: 'Repo Grants Workspace', slug: 'repo-grants-ws' },
+    });
+    const wsId = ws.data.workspace.id;
+    const roomId = ws.data.defaultRoom.id;
+
+    // 2. Create document so the repo has commits and files
+    const createDoc = await api<{ document: { id: string; headBlob: string } }>(
+      `/api/v1/workspaces/${wsId}/documents`,
+      {
+        method: 'POST',
+        token: aliceToken,
+        body: {
+          path: 'docs/architecture.md',
+          content: '# Architecture\nDetailed specs',
+          roomId,
+          operationId: 'op-repo-grant-1',
+        },
+      },
+    );
+    expect(createDoc.status).toBe(201);
+
+    // 3. Bind external Git repository
+    const bindRes = await api<{ repo: { id: string; name: string } }>(
+      `/api/v1/workspaces/${wsId}/repos`,
+      {
+        method: 'POST',
+        token: aliceToken,
+        body: {
+          name: 'didadi-agent-bound',
+          remoteUrl: 'https://github.com/douyixuan/didadi.git',
+          provider: 'github',
+          defaultBranch: 'main',
+          authType: 'none',
+        },
+      },
+    );
+    expect(bindRes.status).toBe(201);
+    const repoId = bindRes.data.repo.id;
+
+    // 4. Register Agent
+    const regAgent = await api<{ agent: { id: string }; token: string }>(
+      `/api/v1/workspaces/${wsId}/agents`,
+      {
+        method: 'POST',
+        token: aliceToken,
+        body: {
+          name: 'RepoInspectorAgent',
+          description: 'Inspects bound repo codebase',
+          capabilities: ['room.reply'],
+        },
+      },
+    );
+    expect(regAgent.status).toBe(201);
+    const agentId = regAgent.data.agent.id;
+    const agentSdk = new DidadiAgentClient({ baseUrl, token: regAgent.data.token });
+
+    // 5. Without grants: Agent cannot list or read repository
+    const emptyRepos = await agentSdk.listRepos();
+    expect(emptyRepos).toHaveLength(0);
+
+    await expect(agentSdk.getRepo(repoId)).rejects.toMatchObject({
+      status: 403,
+      code: 'GRANT_REQUIRED',
+    });
+
+    await expect(agentSdk.readRepoFile(repoId, 'docs/architecture.md')).rejects.toMatchObject({
+      status: 403,
+      code: 'GRANT_REQUIRED',
+    });
+
+    // 6. Issue grant scoped to 'docs/' prefix
+    const grantRes = await api<{ grant: { id: string } }>(
+      `/api/v1/workspaces/${wsId}/grants`,
+      {
+        method: 'POST',
+        token: aliceToken,
+        body: {
+          agentId,
+          scope: 'repository',
+          resource: `${repoId}:docs/`,
+          actions: ['read'],
+        },
+      },
+    );
+    expect(grantRes.status).toBe(201);
+    const grantId = grantRes.data.grant.id;
+
+    // 7. Agent can now list repos and read docs/ file
+    const reposWithGrant = await agentSdk.listRepos();
+    expect(reposWithGrant).toHaveLength(1);
+    expect(reposWithGrant[0]?.id).toBe(repoId);
+
+    const repoInfo = await agentSdk.getRepo(repoId);
+    expect(repoInfo.id).toBe(repoId);
+
+    const fileContent = await agentSdk.readRepoFile(repoId, 'docs/architecture.md');
+    expect(fileContent.repoId).toBe(repoId);
+    expect(fileContent.path).toBe('docs/architecture.md');
+    expect(fileContent.content).toContain('# Architecture');
+    expect(fileContent.commitSha).toHaveLength(40);
+    expect(fileContent.blobSha).toHaveLength(40);
+
+    // 8. Agent cannot read files outside prefix (e.g. src/ or ungranted path)
+    await expect(agentSdk.readRepoFile(repoId, 'src/secret.ts')).rejects.toMatchObject({
+      status: 403,
+      code: 'GRANT_REQUIRED',
+    });
+
+    // 9. Path traversal attempt returns 400
+    await expect(agentSdk.readRepoFile(repoId, '../outside.md')).rejects.toMatchObject({
+      status: 400,
+      code: 'INVALID_PATH',
+    });
+
+    // 10. Revoking the grant immediately denies access
+    const revokeRes = await api(
+      `/api/v1/workspaces/${wsId}/grants/${grantId}`,
+      {
+        method: 'DELETE',
+        token: aliceToken,
+      },
+    );
+    expect(revokeRes.status).toBe(200);
+
+    await expect(agentSdk.readRepoFile(repoId, 'docs/architecture.md')).rejects.toMatchObject({
+      status: 403,
+      code: 'GRANT_REQUIRED',
+    });
+    const reposAfterRevoke = await agentSdk.listRepos();
+    expect(reposAfterRevoke).toHaveLength(0);
+  });
 });
 
 
