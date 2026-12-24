@@ -24,17 +24,17 @@ Didadi evolves in focused, verifiable milestones. Every feature must connect to 
 - [ ] Full-text search across messages and Git Markdown documents (PostgreSQL FTS / `tsvector`)
 - [ ] File attachments with server-side authorization and safe download headers
 - [x] Message quotes, unread markers & read receipts across devices
-- [ ] "Create document from selected messages" with bidirectional source-thread links
-- [ ] Responsive desktop + mobile web experience
+- [x] "Create document from selected messages" with bidirectional source-thread links
+- [x] Responsive desktop + mobile web experience
 
 ## Phase 3 — Developer & Git Repository Workflow
 *Connecting external codebases with least-privilege citations.*
 
 - [x] Bind external GitHub / GitLab / self-hosted Git repositories (read-only by default, server-held credentials)
-- [ ] Immutable file/line-range & commit citations in discussions and documents
-- [ ] Scoped Agent repository read grants (`repo + fixed commit + path prefix + expiry`)
+- [x] Immutable file/line-range & commit citations in discussions and documents
+- [x] Scoped Agent repository read grants (`repo + fixed commit + path prefix + expiry`)
 - [ ] Elevated explicit grants for branch creation & Pull Request proposals
-- [ ] MCP (Model Context Protocol) adapter exposing Didadi rooms, docs, and tasks to external AI tools
+- [x] MCP (Model Context Protocol) adapter exposing Didadi rooms, docs, and tasks to external AI tools
 
 ## Phase 4 — Self-Hosted Production & Ecosystem
 *Hardening, real-time collaboration, and bridges.*
