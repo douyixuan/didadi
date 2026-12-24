@@ -1203,6 +1203,88 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     const reposAfterRevoke = await agentSdk.listRepos();
     expect(reposAfterRevoke).toHaveLength(0);
   });
+
+  it('supports agent room participation and task listing with grant checks', async () => {
+    // 1. Register Alice and create workspace
+    const reg = await api<{ user: { id: string }; token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'agent-room-owner@example.com', displayName: 'Room Owner Alice', password: 'password123' },
+    });
+    const aliceToken = reg.data.token;
+
+    const ws = await api<{ workspace: { id: string }; defaultRoom: { id: string } }>('/api/v1/workspaces', {
+      method: 'POST',
+      token: aliceToken,
+      body: { name: 'Agent Room Team', slug: 'agent-room-team' },
+    });
+    const wsId = ws.data.workspace.id;
+    const roomId = ws.data.defaultRoom.id;
+
+    // 2. Register Agent
+    const regAgent = await api<{ agent: { id: string }; token: string }>(
+      `/api/v1/workspaces/${wsId}/agents`,
+      {
+        method: 'POST',
+        token: aliceToken,
+        body: {
+          name: 'ChattyAgent',
+          description: 'Participates in discussion and takes tasks',
+          capabilities: ['room.reply'],
+        },
+      },
+    );
+    expect(regAgent.status).toBe(201);
+    const agentId = regAgent.data.agent.id;
+    const agentSdk = new DidadiAgentClient({ baseUrl, token: regAgent.data.token });
+
+    // 3. Before grants: cannot list or post to rooms
+    const emptyRooms = await agentSdk.listRooms();
+    expect(emptyRooms).toHaveLength(0);
+
+    await expect(agentSdk.readRoomMessages(roomId)).rejects.toMatchObject({
+      status: 403,
+      code: 'GRANT_REQUIRED',
+    });
+
+    await expect(agentSdk.postMessage(roomId, { body: 'Hello room' })).rejects.toMatchObject({
+      status: 403,
+      code: 'GRANT_REQUIRED',
+    });
+
+    // 4. Issue read and write grants for room
+    const grant = await api<{ grant: { id: string } }>(
+      `/api/v1/workspaces/${wsId}/grants`,
+      {
+        method: 'POST',
+        token: aliceToken,
+        body: {
+          agentId,
+          scope: 'room',
+          resource: roomId,
+          actions: ['read', 'write'],
+        },
+      },
+    );
+    expect(grant.status).toBe(201);
+
+    // 5. Agent lists rooms, posts a message, and reads it back
+    const rooms = await agentSdk.listRooms();
+    expect(rooms).toHaveLength(1);
+    expect(rooms[0]?.id).toBe(roomId);
+
+    const postedMsg = await agentSdk.postMessage(roomId, { body: 'Agent reporting in.' });
+    expect(postedMsg.roomId).toBe(roomId);
+    expect(postedMsg.senderKind).toBe('agent');
+    expect(postedMsg.senderName).toBe('ChattyAgent');
+
+    const msgs = await agentSdk.readRoomMessages(roomId);
+    expect(msgs.length).toBeGreaterThanOrEqual(1);
+    expect(msgs.some((m) => m.id === postedMsg.id)).toBe(true);
+
+    // 6. List tasks for agent
+    const tasks = await agentSdk.listTasks();
+    expect(Array.isArray(tasks)).toBe(true);
+  });
 });
 
 
