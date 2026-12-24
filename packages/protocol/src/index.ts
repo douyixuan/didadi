@@ -109,6 +109,13 @@ export const RoomSchema = z.object({
 });
 export type Room = z.infer<typeof RoomSchema>;
 
+export const MaterializedDocumentLinkSchema = z.object({
+  documentId: z.string().uuid(),
+  path: z.string(),
+  title: z.string().optional(),
+});
+export type MaterializedDocumentLink = z.infer<typeof MaterializedDocumentLinkSchema>;
+
 export const MessageMetadataSchema = z.object({
   documentReceipt: z
     .object({
@@ -120,6 +127,8 @@ export const MessageMetadataSchema = z.object({
     .optional(),
   taskId: z.string().uuid().optional(),
   proposalId: z.string().uuid().optional(),
+  materializedDocument: MaterializedDocumentLinkSchema.optional(),
+  materializedDocuments: z.array(MaterializedDocumentLinkSchema).optional(),
 });
 export type MessageMetadata = z.infer<typeof MessageMetadataSchema>;
 

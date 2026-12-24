@@ -599,7 +599,8 @@ export class DidadiService {
     const formattedDate = new Date().toISOString().split('T')[0];
 
     const messageLines = selectedMessages.map((m) => {
-      return `### ${m.senderName} (${m.createdAt})\n\n${m.body}`;
+      const shortId = m.id.slice(0, 8);
+      return `### ${m.senderName} (${m.createdAt})\n\n*Source: message [${shortId}](message:${m.id}) in #${room.name}*\n\n${m.body}`;
     });
 
     const content = [
@@ -615,13 +616,29 @@ export class DidadiService {
 
     const firstMsgId = selectedMessages[0]?.id;
 
-    return this.createDocument(actor, workspaceId, {
+    const doc = await this.createDocument(actor, workspaceId, {
       path: input.path,
       content,
       roomId: input.roomId,
       sourceMessageId: firstMsgId,
       operationId: input.operationId,
     });
+
+    const docEntry = { documentId: doc.id, path: doc.path, title: docTitle };
+    for (const msg of selectedMessages) {
+      const existingDocs = msg.metadata?.materializedDocuments ?? [];
+      const updatedDocs = existingDocs.some((d) => d.documentId === doc.id)
+        ? existingDocs
+        : [...existingDocs, docEntry];
+      msg.metadata = {
+        ...msg.metadata,
+        materializedDocument: docEntry,
+        materializedDocuments: updatedDocs,
+      };
+      this.messages.set(msg.id, msg);
+    }
+
+    return doc;
   }
 
   listDocuments(actor: User, workspaceId: string): DocumentSummary[] {
