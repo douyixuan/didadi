@@ -153,6 +153,23 @@ export class GitDocumentStore {
     return { path, content, commitSha: targetCommit, blobSha };
   }
 
+  async readBlobAtCommit(rawPath: string, commitSha: string): Promise<{ content: string; blobSha: string }> {
+    await this.init();
+    if (!SHA_RE.test(commitSha)) {
+      throw new InvalidDocumentPathError(commitSha, 'Commit SHA must be 40 hex characters');
+    }
+    const cleanPath = rawPath.trim().replace(/^\/+/, '');
+    if (!cleanPath || cleanPath.includes('..')) {
+      throw new InvalidDocumentPathError(rawPath, 'Invalid path traversal');
+    }
+    const blobSha = await this.blobAt(cleanPath, commitSha);
+    if (!blobSha) {
+      throw new DocumentNotFoundError(cleanPath);
+    }
+    const content = await this.git(['cat-file', 'blob', blobSha]);
+    return { content, blobSha };
+  }
+
   async write(params: {
     path: string;
     content: string;
@@ -373,9 +390,9 @@ export class GitDocumentStore {
     }
     const entry = (await this.git(['ls-tree', commitSha, '--', path])).trim();
     if (!entry) return null;
-    const match = /^100644 blob ([0-9a-f]{40})\t/.exec(entry);
+    const match = /^100[67]44 blob ([0-9a-f]{40})\t/.exec(entry);
     if (!match?.[1]) {
-      throw new InvalidDocumentPathError(path, 'Only regular 100644 Markdown blobs are supported');
+      throw new InvalidDocumentPathError(path, 'Only regular Git file blobs are supported');
     }
     return match[1];
   }

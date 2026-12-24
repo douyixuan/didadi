@@ -19,6 +19,7 @@ import {
   RegisterAgentInputSchema,
   RegisterInputSchema,
   ReportTaskProgressInputSchema,
+  ResolveCitationInputSchema,
   SaveDocumentInputSchema,
   SearchQuerySchema,
   SendMessageInputSchema,
@@ -517,6 +518,24 @@ export async function createServer(config: ServerConfig): Promise<{
       const input = parseBody(CreateGitRepoBindingSchema, req.body);
       const repo = service.createGitRepoBinding(user, req.params.workspaceId, input);
       return reply.status(201).send({ repo });
+    },
+  );
+
+  app.get<{
+    Params: { workspaceId: string; repoId: string };
+    Querystring: { commitSha: string; path: string; lineStart?: string | number; lineEnd?: string | number };
+  }>(
+    '/api/v1/workspaces/:workspaceId/repos/:repoId/cite',
+    async (req) => {
+      const user = service.authenticateUser(bearerToken(req));
+      const input = parseBody(ResolveCitationInputSchema, req.query);
+      const citation = await service.resolveCodeCitation(
+        user,
+        req.params.workspaceId,
+        req.params.repoId,
+        input,
+      );
+      return { citation };
     },
   );
 

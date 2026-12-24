@@ -3,9 +3,11 @@ import {
   CreateWorkspaceInputSchema,
   CreateGrantInputSchema,
   CreateGitRepoBindingSchema,
+  CodeCitationSchema,
   GitRepoBindingSchema,
   MarkRoomReadInputSchema,
   RealtimeEventSchema,
+  ResolveCitationInputSchema,
   RoomReadMarkerSchema,
   SearchQuerySchema,
   SearchResultsSchema,
@@ -126,5 +128,31 @@ describe('@didadi/protocol schemas', () => {
       updatedAt: new Date().toISOString(),
     });
     expect(marker.unreadCount).toBe(0);
+  });
+
+  it('validates code citation and resolve citation input schemas', () => {
+    const input = ResolveCitationInputSchema.parse({
+      commitSha: 'e11c7377ae7609b764ddf8fc553715e0390a44b0',
+      path: 'packages/protocol/src/index.ts',
+      lineStart: 10,
+      lineEnd: 25,
+    });
+    expect(input.lineStart).toBe(10);
+    expect(input.lineEnd).toBe(25);
+
+    const citation = CodeCitationSchema.parse({
+      repoId: '550e8400-e29b-41d4-a716-446655440000',
+      repoName: 'didadi-core',
+      commitSha: 'e11c7377ae7609b764ddf8fc553715e0390a44b0',
+      path: 'packages/protocol/src/index.ts',
+      lineStart: 10,
+      lineEnd: 15,
+      totalLines: 100,
+      content: 'line1\nline2\nline3',
+      snippet: 'line2',
+      permalink: '550e8400-e29b-41d4-a716-446655440000:e11c7377ae7609b764ddf8fc553715e0390a44b0:packages/protocol/src/index.ts#L10-L15',
+    });
+    expect(citation.snippet).toBe('line2');
+    expect(citation.permalink).toContain('#L10-L15');
   });
 });

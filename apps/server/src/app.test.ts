@@ -731,6 +731,126 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     expect(bindAudit?.details?.secretToken).toBeUndefined();
   });
 
+  it('resolves immutable code citations from bound repositories with bounds clamping and security checks', async () => {
+    // 1. Setup user, workspace, and bound repository
+    const alice = await api<{ token: string; user: { id: string } }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'alice.cite@example.com', displayName: 'Alice Cite', password: 'password123' },
+    });
+    const eve = await api<{ token: string; user: { id: string } }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'eve.cite@example.com', displayName: 'Eve Outside', password: 'password123' },
+    });
+
+    const wsRes = await api<{ workspace: { id: string } }>('/api/v1/workspaces', {
+      method: 'POST',
+      token: alice.data.token,
+      body: { name: 'Citation Lab', slug: 'cite-lab' },
+    });
+    const workspaceId = wsRes.data.workspace.id;
+
+    const repoRes = await api<{ repo: { id: string; name: string } }>(`/api/v1/workspaces/${workspaceId}/repos`, {
+      method: 'POST',
+      token: alice.data.token,
+      body: {
+        name: 'core-backend',
+        remoteUrl: 'https://github.com/douyixuan/didadi.git',
+        provider: 'github',
+        defaultBranch: 'main',
+        authType: 'pat',
+        secretToken: 'ghp_secret_for_citation_tests',
+      },
+    });
+    const repoId = repoRes.data.repo.id;
+
+    // 2. Create a document in the repository to obtain a verified Git commit
+    const docRes = await api<{ document: { headCommit: string; path: string } }>(
+      `/api/v1/workspaces/${workspaceId}/documents`,
+      {
+        method: 'POST',
+        token: alice.data.token,
+        body: {
+          path: 'docs/architecture.md',
+          content: [
+            '# Architecture Overview',
+            'export function bootstrap() {',
+            '  const server = createServer();',
+            '  server.listen(3000);',
+            '  return server;',
+            '}',
+            '// end of file',
+          ].join('\n'),
+          operationId: 'cite-doc-op-1',
+        },
+      },
+    );
+    const commitSha = docRes.data.document.headCommit;
+
+    // 3. Resolve citation for lines 2 to 5
+    const citeRes = await api<{
+      citation: {
+        repoId: string;
+        repoName: string;
+        commitSha: string;
+        path: string;
+        lineStart: number;
+        lineEnd: number;
+        totalLines: number;
+        content: string;
+        snippet: string;
+        permalink: string;
+      };
+    }>(
+      `/api/v1/workspaces/${workspaceId}/repos/${repoId}/cite?commitSha=${commitSha}&path=docs/architecture.md&lineStart=2&lineEnd=5`,
+      { token: alice.data.token },
+    );
+
+    expect(citeRes.status).toBe(200);
+    const citation = citeRes.data.citation;
+    expect(citation.repoId).toBe(repoId);
+    expect(citation.repoName).toBe('core-backend');
+    expect(citation.commitSha).toBe(commitSha);
+    expect(citation.path).toBe('docs/architecture.md');
+    expect(citation.lineStart).toBe(2);
+    expect(citation.lineEnd).toBe(5);
+    expect(citation.totalLines).toBe(7);
+    expect(citation.snippet).toBe(
+      ['export function bootstrap() {', '  const server = createServer();', '  server.listen(3000);', '  return server;'].join('\n'),
+    );
+    expect(citation.permalink).toBe(`${repoId}:${commitSha}:docs/architecture.md#L2-L5`);
+
+    // 4. Test safe line bounds clamping when lineStart/lineEnd exceed totalLines
+    const clampedRes = await api<{ citation: { lineStart: number; lineEnd: number; snippet: string } }>(
+      `/api/v1/workspaces/${workspaceId}/repos/${repoId}/cite?commitSha=${commitSha}&path=docs/architecture.md&lineStart=50&lineEnd=100`,
+      { token: alice.data.token },
+    );
+    expect(clampedRes.status).toBe(200);
+    expect(clampedRes.data.citation.lineStart).toBe(7);
+    expect(clampedRes.data.citation.lineEnd).toBe(7);
+    expect(clampedRes.data.citation.snippet).toBe('// end of file');
+
+    // 5. Test path traversal rejection (400 Bad Request)
+    const traversalRes = await api(
+      `/api/v1/workspaces/${workspaceId}/repos/${repoId}/cite?commitSha=${commitSha}&path=../secret.txt&lineStart=1`,
+      { token: alice.data.token },
+    );
+    expect(traversalRes.status).toBe(400);
+
+    // 6. Test non-member authorization (403 Forbidden)
+    const nonMemberRes = await api(
+      `/api/v1/workspaces/${workspaceId}/repos/${repoId}/cite?commitSha=${commitSha}&path=docs/architecture.md&lineStart=1`,
+      { token: eve.data.token },
+    );
+    expect(nonMemberRes.status).toBe(403);
+
+    // 7. Test non-existent repo (404 Not Found)
+    const notFoundRes = await api(
+      `/api/v1/workspaces/${workspaceId}/repos/00000000-0000-4000-8000-000000000000/cite?commitSha=${commitSha}&path=docs/architecture.md&lineStart=1`,
+      { token: alice.data.token },
+    );
+    expect(notFoundRes.status).toBe(404);
+  });
+
   it('tracks room unread counts and explicit read markers between members', async () => {
     // 1. Register Alice and Bob
     const alice = await api<{ token: string; user: { id: string } }>('/api/v1/auth/register', {
