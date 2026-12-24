@@ -93,6 +93,10 @@ export function App() {
   const [previewContent, setPreviewContent] = useState<string | null>(null);
   const [stashedDraft, setStashedDraft] = useState<string | null>(null);
   const [showDiff, setShowDiff] = useState(false);
+  const [selectedMessageIds, setSelectedMessageIds] = useState<string[]>([]);
+  const [isDocFromMessagesModalOpen, setIsDocFromMessagesModalOpen] = useState(false);
+  const [docFromMessagesPath, setDocFromMessagesPath] = useState('');
+  const [docFromMessagesError, setDocFromMessagesError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!getStoredToken() && !isGuestMode()) return;
@@ -188,6 +192,7 @@ export function App() {
     setActiveThreadRoot(null);
     setThreadReplyText('');
     setThreadReplies([]);
+    setSelectedMessageIds([]);
     if (!activeWs || !activeRoom) return;
     const wsId = activeWs.id;
     const roomId = activeRoom.id;
@@ -365,6 +370,37 @@ export function App() {
     setStashedDraft(null);
   }
 
+  function handleToggleSelectMessage(messageId: string) {
+    setSelectedMessageIds((prev) =>
+      prev.includes(messageId) ? prev.filter((id) => id !== messageId) : [...prev, messageId],
+    );
+  }
+
+  async function handleCreateDocFromMessages() {
+    if (!activeWs || !activeRoom || selectedMessageIds.length === 0) return;
+    const path = docFromMessagesPath.trim();
+    if (!path) return;
+    try {
+      const { document: doc } = await api.createDocumentFromMessages(
+        activeWs.id,
+        path,
+        activeRoom.id,
+        selectedMessageIds,
+      );
+      setDocuments((prev) => {
+        const rest = prev.filter((d) => d.id !== doc.id);
+        return [...rest, doc].sort((a, b) => a.path.localeCompare(b.path));
+      });
+      setActiveDoc(doc);
+      setDraft(doc.content);
+      setSelectedMessageIds([]);
+      setIsDocFromMessagesModalOpen(false);
+      setDocFromMessagesError(null);
+      setStatusNotice(`Created ${doc.path} from selected messages with source link`);
+    } catch (err) {
+      setDocFromMessagesError(err instanceof Error ? err.message : 'Failed to create document');
+    }
+  }
   async function handleSaveDocument() {
     if (!activeWs || !activeDoc) return;
     setError(null);
@@ -749,6 +785,23 @@ export function App() {
                         <Pencil className="h-3 w-3" />
                         <span>Rename</span>
                       </button>
+                      {activeDoc.sourceMessageId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (activeDoc.roomId) {
+                              const found = rooms.find((r) => r.id === activeDoc.roomId);
+                              if (found) setActiveRoom(found);
+                            }
+                            setStatusNotice('Document materialized from source room discussion');
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-indigo-800 bg-indigo-950/60 px-2 py-0.5 text-xs text-indigo-300 hover:bg-indigo-900/60"
+                          title="Jump to source room discussion"
+                        >
+                          <MessageSquare className="h-3 w-3" />
+                          <span>Source Discussion</span>
+                        </button>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -1164,6 +1217,34 @@ export function App() {
                   </button>
                 </div>
 
+                {selectedMessageIds.length > 0 && (
+                  <div className="flex items-center justify-between border-b border-indigo-900 bg-indigo-950/80 px-4 py-2 text-xs text-indigo-200">
+                    <div className="flex items-center gap-2">
+                      <FileText className="h-4 w-4 text-indigo-400" />
+                      <span className="font-semibold">{selectedMessageIds.length} message(s) selected</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDocFromMessagesPath(`docs/${activeRoom?.name ?? 'discussion'}-summary.md`);
+                          setDocFromMessagesError(null);
+                          setIsDocFromMessagesModalOpen(true);
+                        }}
+                        className="rounded bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500"
+                      >
+                        Create Document
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedMessageIds([])}
+                        className="rounded border border-indigo-700/60 px-2 py-1 text-indigo-300 hover:bg-indigo-900/50"
+                      >
+                        Deselect
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div className="flex-1 space-y-3 overflow-y-auto p-4">
                   {/* Root message */}
                   <div className="rounded-lg border border-indigo-700/60 bg-indigo-950/20 p-3 text-sm">
@@ -1239,6 +1320,34 @@ export function App() {
                     </button>
                   )}
                 </div>
+                {selectedMessageIds.length > 0 && (
+                  <div className="flex items-center justify-between border-b border-indigo-900 bg-indigo-950/80 px-4 py-2 text-xs text-indigo-200">
+                    <div className="flex items-center gap-2">
+                      <FileText className="h-4 w-4 text-indigo-400" />
+                      <span className="font-semibold">{selectedMessageIds.length} message(s) selected</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDocFromMessagesPath(`docs/${activeRoom?.name ?? 'discussion'}-summary.md`);
+                          setDocFromMessagesError(null);
+                          setIsDocFromMessagesModalOpen(true);
+                        }}
+                        className="rounded bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-500"
+                      >
+                        Create Document
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedMessageIds([])}
+                        className="rounded border border-indigo-700/60 px-2 py-1 text-indigo-300 hover:bg-indigo-900/50"
+                      >
+                        Deselect
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <div className="flex-1 space-y-3 overflow-y-auto p-4">
                   {messages.map((m) => {
                     const quoted = m.replyToMessageId
@@ -1252,12 +1361,20 @@ export function App() {
                         className="group rounded-lg border border-slate-800/80 bg-slate-900/70 p-3 text-sm"
                       >
                         <div className="flex items-center justify-between text-xs text-slate-400">
-                          <span className="font-medium text-slate-200">
-                            {m.senderName}{' '}
-                            {m.senderKind === 'agent' && (
-                              <span className="text-indigo-400">[Agent]</span>
-                            )}
-                          </span>
+                          <label className="flex items-center gap-2 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={selectedMessageIds.includes(m.id)}
+                              onChange={() => handleToggleSelectMessage(m.id)}
+                              className="h-3.5 w-3.5 rounded border-slate-700 bg-slate-950 text-indigo-600 focus:ring-0 cursor-pointer"
+                            />
+                            <span className="font-medium text-slate-200">
+                              {m.senderName}{' '}
+                              {m.senderKind === 'agent' && (
+                                <span className="text-indigo-400">[Agent]</span>
+                              )}
+                            </span>
+                          </label>
                           <div className="flex items-center gap-2">
                             <span>{new Date(m.createdAt).toLocaleTimeString()}</span>
                             <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100">
@@ -1439,6 +1556,64 @@ export function App() {
                 className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
               >
                 Move Document
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {isDocFromMessagesModalOpen && activeWs && activeRoom && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-800 bg-slate-900 p-5 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <h3 className="text-sm font-semibold text-slate-100 flex items-center gap-2">
+                <FileText className="h-4 w-4 text-indigo-400" />
+                Create Document from Messages
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsDocFromMessagesModalOpen(false)}
+                className="text-slate-400 hover:text-slate-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-4 space-y-3">
+              <p className="text-xs text-slate-300">
+                Materialize {selectedMessageIds.length} message(s) from <span className="font-semibold text-white">#{activeRoom.name}</span> into a Git-backed Markdown document.
+              </p>
+              <div>
+                <label className="block text-xs font-medium text-slate-400 mb-1">
+                  Document Path (.md)
+                </label>
+                <input
+                  type="text"
+                  value={docFromMessagesPath}
+                  onChange={(e) => setDocFromMessagesPath(e.target.value)}
+                  className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
+                  placeholder="docs/meeting-notes.md"
+                />
+              </div>
+              {docFromMessagesError && (
+                <div className="rounded bg-rose-950/60 p-2 text-xs text-rose-300">
+                  {docFromMessagesError}
+                </div>
+              )}
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setIsDocFromMessagesModalOpen(false)}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleCreateDocFromMessages}
+                disabled={!docFromMessagesPath.trim()}
+                className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+              >
+                Create Document
               </button>
             </div>
           </div>

@@ -554,7 +554,13 @@ export const guestApi = {
       .sort((a, b) => a.path.localeCompare(b.path)),
   }),
 
-  createDocument: async (wsId: string, path: string, content: string, roomId?: string) => {
+  createDocument: async (
+    wsId: string,
+    path: string,
+    content: string,
+    roomId?: string,
+    sourceMessageId?: string | null,
+  ) => {
     const state = loadState();
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
@@ -567,7 +573,7 @@ export const guestApi = {
       path: path.endsWith('.md') ? path : `${path}.md`,
       headCommit: commitSha,
       headBlob: blobSha,
-      sourceMessageId: null,
+      sourceMessageId: sourceMessageId ?? null,
       updatedAt: now,
     };
     state.documents[id] = {
@@ -588,6 +594,46 @@ export const guestApi = {
     saveState(state);
     emit({ type: 'document.updated', workspaceId: wsId, document: summary });
     return { document: { ...summary, content } satisfies DocumentSnapshot };
+  },
+
+  createDocumentFromMessages: async (
+    wsId: string,
+    path: string,
+    roomId: string,
+    messageIds: string[],
+  ) => {
+    const state = loadState();
+    const room = state.rooms.find((r) => r.id === roomId && r.workspaceId === wsId);
+    if (!room) throw new Error('Room not found');
+
+    const selectedMessages = state.messages
+      .filter((m) => messageIds.includes(m.id) && m.roomId === roomId && m.workspaceId === wsId)
+      .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+
+    if (selectedMessages.length !== messageIds.length) {
+      throw new Error('One or more selected messages were not found in this room');
+    }
+
+    const docTitle = path.replace(/\.md$/, '').split('/').pop() ?? path;
+    const formattedDate = new Date().toISOString().split('T')[0];
+
+    const messageLines = selectedMessages.map((m) => {
+      return `### ${m.senderName} (${m.createdAt})\n\n${m.body}`;
+    });
+
+    const content = [
+      `# ${docTitle}`,
+      ``,
+      `*Materialized from #${room.name} on ${formattedDate}.*`,
+      ``,
+      `---`,
+      ``,
+      messageLines.join('\n\n'),
+      ``,
+    ].join('\n');
+
+    const firstMsgId = selectedMessages[0]?.id ?? null;
+    return guestApi.createDocument(wsId, path, content, roomId, firstMsgId);
   },
 
   readDocument: async (_wsId: string, docId: string, commit?: string) => {

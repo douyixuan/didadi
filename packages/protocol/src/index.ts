@@ -181,6 +181,14 @@ export const CreateDocumentInputSchema = z.object({
 });
 export type CreateDocumentInput = z.infer<typeof CreateDocumentInputSchema>;
 
+export const CreateDocumentFromMessagesInputSchema = z.object({
+  path: z.string().min(1).max(240),
+  roomId: z.string().uuid(),
+  messageIds: z.array(z.string().uuid()).min(1).max(20),
+  operationId: z.string().min(1).max(128),
+});
+export type CreateDocumentFromMessagesInput = z.infer<typeof CreateDocumentFromMessagesInputSchema>;
+
 export const SaveDocumentInputSchema = z.object({
   content: z.string().max(262144),
   baseBlob: z.string().length(40).nullable(),
