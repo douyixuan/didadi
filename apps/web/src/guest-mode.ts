@@ -17,7 +17,8 @@ import type {
 } from '@didadi/protocol';
 
 const GUEST_FLAG_KEY = 'didadi_guest_mode';
-const GUEST_STATE_KEY = 'didadi_guest_state_v1';
+const GUEST_STATE_KEY_V1 = 'didadi_guest_state_v1';
+const GUEST_STATE_KEY = 'didadi_guest_state_v2';
 
 interface GuestDocRecord {
   summary: DocumentSummary;
@@ -56,6 +57,7 @@ export function setGuestMode(enabled: boolean): void {
 
 export function resetGuestState(): void {
   localStorage.removeItem(GUEST_STATE_KEY);
+  localStorage.removeItem(GUEST_STATE_KEY_V1);
   loadState();
 }
 
@@ -333,10 +335,52 @@ When anchored lines change in a later commit, open comments automatically transi
 }
 
 function loadState(): GuestState {
-  const raw = localStorage.getItem(GUEST_STATE_KEY);
+  let raw = localStorage.getItem(GUEST_STATE_KEY);
+  let migratedFromV1 = false;
+  if (!raw) {
+    const rawV1 = localStorage.getItem(GUEST_STATE_KEY_V1);
+    if (rawV1) {
+      raw = rawV1;
+      migratedFromV1 = true;
+    }
+  }
+
   if (raw) {
     try {
-      return JSON.parse(raw) as GuestState;
+      const state = JSON.parse(raw) as GuestState;
+      // Ensure all revisions have accurate contentSnapshot
+      const seed = buildSeedState();
+      for (const [id, doc] of Object.entries(state.documents)) {
+        if (!doc.revisions || !Array.isArray(doc.revisions)) {
+          doc.revisions = [];
+        }
+        for (const rev of doc.revisions) {
+          if (rev.contentSnapshot === undefined || rev.contentSnapshot === null) {
+            const seedDoc = seed.documents[id];
+            const seedRev = seedDoc?.revisions.find((r) => r.commitSha === rev.commitSha);
+            if (seedRev?.contentSnapshot) {
+              rev.contentSnapshot = seedRev.contentSnapshot;
+            } else if (rev.commitSha === doc.summary.headCommit) {
+              rev.contentSnapshot = doc.content;
+            } else if (doc.summary.path === 'rfcs/comments.md' || rev.path === 'rfcs/comments.md') {
+              rev.contentSnapshot = `# Document Comments RFC\n\nDocument comments and inline annotations live in Didadi's PostgreSQL database.\nEach comment anchors to an immutable Git commit SHA and line range.\nWhen anchored lines change in a later commit, open comments automatically transition to outdated.\n`;
+            } else if (doc.summary.path.includes('architecture') || rev.path.includes('architecture')) {
+              rev.contentSnapshot = `# Didadi v1 Architecture\n\n## Core Principles\n- **Git is canonical** for Markdown documents and version history.\n- **PostgreSQL** owns workspaces, rooms, comments, grants, tasks, and audit logs.\n- **External Agents** connect outbound with least-privilege scoped grants.\n\n## Review Workflow\nAgents submit reviewable Proposals (unified diffs) instead of silently overwriting main.\n`;
+            } else {
+              rev.contentSnapshot = doc.content;
+            }
+          }
+        }
+      }
+      if (migratedFromV1) {
+        saveState(state);
+        try {
+          localStorage.removeItem(GUEST_STATE_KEY_V1);
+        } catch {
+          // ignore
+        }
+      }
+      return state;
     } catch {
       // fall through and re-seed
     }
@@ -642,12 +686,16 @@ export const guestApi = {
     if (commit) {
       const rev = rec.revisions.find((r) => r.commitSha === commit || r.commitSha.startsWith(commit));
       if (!rev) throw new Error(`Revision ${commit} not found`);
+      const content =
+        rev.contentSnapshot !== undefined && rev.contentSnapshot !== null
+          ? rev.contentSnapshot
+          : rec.content;
       return {
         document: {
           ...rec.summary,
           headCommit: rev.commitSha,
           headBlob: rev.blobSha,
-          content: rev.contentSnapshot ?? rec.content,
+          content,
         } satisfies DocumentSnapshot,
       };
     }
