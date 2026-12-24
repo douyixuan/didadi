@@ -22,7 +22,7 @@ const GUEST_STATE_KEY = 'didadi_guest_state_v1';
 interface GuestDocRecord {
   summary: DocumentSummary;
   content: string;
-  revisions: DocumentRevision[];
+  revisions: Array<DocumentRevision & { contentSnapshot?: string }>;
 }
 
 interface GuestState {
@@ -193,6 +193,7 @@ When anchored lines change in a later commit, open comments automatically transi
             authorName: 'Guest Explorer',
             subject: 'Create docs/architecture.md',
             committedAt: earlier,
+            contentSnapshot: doc1Content,
           },
         ],
       },
@@ -216,6 +217,7 @@ When anchored lines change in a later commit, open comments automatically transi
             authorName: 'Guest Explorer',
             subject: 'Create rfcs/comments.md',
             committedAt: earlier,
+            contentSnapshot: doc2Content,
           },
         ],
       },
@@ -579,6 +581,7 @@ export const guestApi = {
           authorName: state.user.displayName,
           subject: `Create ${summary.path}`,
           committedAt: now,
+          contentSnapshot: content,
         },
       ],
     };
@@ -587,9 +590,53 @@ export const guestApi = {
     return { document: { ...summary, content } satisfies DocumentSnapshot };
   },
 
-  readDocument: async (_wsId: string, docId: string) => {
+  readDocument: async (_wsId: string, docId: string, commit?: string) => {
     const rec = loadState().documents[docId];
     if (!rec) throw new Error('Document not found');
+    if (commit) {
+      const rev = rec.revisions.find((r) => r.commitSha === commit || r.commitSha.startsWith(commit));
+      if (!rev) throw new Error(`Revision ${commit} not found`);
+      return {
+        document: {
+          ...rec.summary,
+          headCommit: rev.commitSha,
+          headBlob: rev.blobSha,
+          content: rev.contentSnapshot ?? rec.content,
+        } satisfies DocumentSnapshot,
+      };
+    }
+    return { document: { ...rec.summary, content: rec.content } satisfies DocumentSnapshot };
+  },
+
+  moveDocument: async (wsId: string, docId: string, newPath: string) => {
+    const state = loadState();
+    const rec = state.documents[docId];
+    if (!rec) throw new Error('Document not found');
+    const trimmedPath = newPath.trim();
+    if (!trimmedPath || !trimmedPath.endsWith('.md') || trimmedPath.length > 240 || trimmedPath.startsWith('/') || trimmedPath.includes('..')) {
+      throw new Error('Invalid document path: must be a relative path ending in .md (1..240 chars)');
+    }
+    const hasCollision = Object.values(state.documents).some(
+      (d) => d.summary.workspaceId === wsId && d.summary.id !== docId && d.summary.path.toLowerCase() === trimmedPath.toLowerCase(),
+    );
+    if (hasCollision) {
+      throw new Error(`Document with path "${trimmedPath}" already exists in this workspace`);
+    }
+    const now = new Date().toISOString();
+    const oldPath = rec.summary.path;
+    const commitSha = fakeSha(`${docId}:${trimmedPath}:${now}`);
+    rec.summary = { ...rec.summary, path: trimmedPath, headCommit: commitSha, updatedAt: now };
+    rec.revisions.unshift({
+      commitSha,
+      blobSha: rec.summary.headBlob,
+      path: trimmedPath,
+      authorName: state.user.displayName,
+      subject: `Move ${oldPath} to ${trimmedPath}`,
+      committedAt: now,
+      contentSnapshot: rec.content,
+    });
+    saveState(state);
+    emit({ type: 'document.updated', workspaceId: wsId, document: rec.summary });
     return { document: { ...rec.summary, content: rec.content } satisfies DocumentSnapshot };
   },
 
@@ -609,7 +656,11 @@ export const guestApi = {
       authorName: state.user.displayName,
       subject: `Update ${rec.summary.path}`,
       committedAt: now,
+      contentSnapshot: content,
     });
+    if (rec.revisions.length > 50) {
+      rec.revisions.length = 50;
+    }
 
     // Reconcile outdated line-anchored comments
     for (const c of state.comments) {
