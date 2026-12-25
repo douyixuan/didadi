@@ -344,6 +344,18 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     );
     expect(resolved.status).toBe(200);
     expect(resolved.data.comment.status).toBe('resolved');
+
+    // 6. Nonexistent document lines are rejected with 400 INVALID_LINE_RANGE (#152)
+    const invalidLine = await api<{ code: string; message: string }>(
+      `/api/v1/workspaces/${workspaceId}/documents/${docId}/comments`,
+      {
+        method: 'POST',
+        token,
+        body: { body: 'Invalid line anchor', lineStart: 10000, lineEnd: 10000 },
+      },
+    );
+    expect(invalidLine.status).toBe(400);
+    expect(invalidLine.data.code).toBe('INVALID_LINE_RANGE');
   });
 
   it('attaches security headers to responses', async () => {

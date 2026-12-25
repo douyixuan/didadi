@@ -765,10 +765,25 @@ export const guestApi = {
     const state = loadState();
     const rec = state.documents[docId];
     if (!rec) throw new Error('Document not found');
+    const lines = rec.content.split('\n');
+    const totalLines = lines.length;
     const now = new Date().toISOString();
+    if (options?.lineStart !== undefined && options?.lineStart !== null) {
+      if (options.lineStart < 1 || options.lineStart > totalLines) {
+        throw new Error(
+          `Invalid line anchor ${options.lineStart}: document "${rec.summary.path}" has ${totalLines} line${totalLines === 1 ? '' : 's'} (valid range: 1–${totalLines})`,
+        );
+      }
+    }
+    if (options?.lineEnd !== undefined && options?.lineEnd !== null) {
+      if (options.lineEnd < 1 || options.lineEnd > totalLines) {
+        throw new Error(
+          `Invalid line anchor end ${options.lineEnd}: document "${rec.summary.path}" has ${totalLines} line${totalLines === 1 ? '' : 's'} (valid range: 1–${totalLines})`,
+        );
+      }
+    }
     let quoteText: string | null = null;
     if (options?.lineStart) {
-      const lines = rec.content.split('\n');
       const extracted = lines[options.lineStart - 1]?.trim();
       if (extracted) quoteText = extracted;
     }

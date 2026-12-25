@@ -1097,9 +1097,29 @@ export class DidadiService {
     const git = this.getGitStore(workspaceId);
     const snap = await this.wrapGitError(() => git.read(doc.path, input.commitSha));
 
+    const lines = snap.content.split('\n');
+    const totalLines = lines.length;
+    if (input.lineStart !== undefined && input.lineStart !== null) {
+      if (input.lineStart < 1 || input.lineStart > totalLines) {
+        throw new AppError(
+          400,
+          'INVALID_LINE_RANGE',
+          `Line ${input.lineStart} is outside document line count (${totalLines}). Valid range: 1–${totalLines}.`,
+        );
+      }
+    }
+    if (input.lineEnd !== undefined && input.lineEnd !== null) {
+      if (input.lineEnd < 1 || input.lineEnd > totalLines) {
+        throw new AppError(
+          400,
+          'INVALID_LINE_RANGE',
+          `Line ${input.lineEnd} is outside document line count (${totalLines}). Valid range: 1–${totalLines}.`,
+        );
+      }
+    }
+
     let quoteText = input.quoteText ?? null;
     if (!quoteText && input.lineStart) {
-      const lines = snap.content.split('\n');
       const startIdx = Math.max(0, input.lineStart - 1);
       const endIdx = Math.min(lines.length, input.lineEnd ?? input.lineStart);
       const extracted = lines.slice(startIdx, endIdx).join('\n').trim();
