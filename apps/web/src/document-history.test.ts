@@ -138,5 +138,109 @@ describe('Document History Diff & Move', () => {
       await expect(guestApi.moveDocument(wsId, doc1Id, 'rfcs/comments.md')).rejects.toThrow(/already exists/);
       await expect(guestApi.moveDocument(wsId, doc1Id, 'RFCS/comments.md')).rejects.toThrow(/already exists/);
     });
+
+    it('correctly returns earlier revision content and non-empty diff vs latest (#153)', async () => {
+      const doc2Id = '00000000-0000-4000-8000-000000000041';
+      const wsId = '00000000-0000-4000-8000-000000000010';
+
+      const initial = await guestApi.readDocument(wsId, doc2Id);
+      const { revisions: initialHistory } = await guestApi.documentHistory(wsId, doc2Id);
+      const initialCommit = initialHistory[0]!.commitSha;
+
+      const newText = '# QA second revision\n\nDifferent text.';
+      await guestApi.saveDocument(wsId, doc2Id, newText, null);
+
+      const latest = await guestApi.readDocument(wsId, doc2Id);
+      expect(latest.document.content).toBe(newText);
+
+      // Historical preview must return initial content, not latest HEAD
+      const historical = await guestApi.readDocument(wsId, doc2Id, initialCommit);
+      expect(historical.document.headCommit).toBe(initialCommit);
+      expect(historical.document.content).toBe(initial.document.content);
+      expect(historical.document.content).not.toBe(newText);
+
+      // Diff between historical and latest must show additions and removals
+      const diff = computeLineDiff(historical.document.content, latest.document.content);
+      const hasAdded = diff.some((d) => d.type === 'added');
+      const hasRemoved = diff.some((d) => d.type === 'removed');
+      expect(hasAdded).toBe(true);
+      expect(hasRemoved).toBe(true);
+    });
+
+    it('preserves historical snapshot across document move and reload (#153)', async () => {
+      const doc1Id = '00000000-0000-4000-8000-000000000040';
+      const wsId = '00000000-0000-4000-8000-000000000010';
+
+      const initial = await guestApi.readDocument(wsId, doc1Id);
+      const { revisions: initialRevs } = await guestApi.documentHistory(wsId, doc1Id);
+      const initialSha = initialRevs[0]!.commitSha;
+
+      // 1. Save changed text
+      const updatedText = '# Modified Architecture\n\nNew section.';
+      await guestApi.saveDocument(wsId, doc1Id, updatedText, null);
+
+      // 2. Move document
+      const moved = await guestApi.moveDocument(wsId, doc1Id, 'qa/moved-architecture.md');
+      expect(moved.document.path).toBe('qa/moved-architecture.md');
+
+      // 3. Read initial historical revision by SHA
+      const hist = await guestApi.readDocument(wsId, doc1Id, initialSha);
+      expect(hist.document.headCommit).toBe(initialSha);
+      expect(hist.document.content).toBe(initial.document.content);
+
+      // 4. Diff vs moved HEAD
+      const diff = computeLineDiff(hist.document.content, updatedText);
+      expect(diff.some((d) => d.type === 'added')).toBe(true);
+      expect(diff.some((d) => d.type === 'removed')).toBe(true);
+    });
+
+    it('migrates legacy v1 state lacking contentSnapshot without data loss', async () => {
+      const doc2Id = '00000000-0000-4000-8000-000000000041';
+      const wsId = '00000000-0000-4000-8000-000000000010';
+      const rawV1 = {
+        user: { id: 'user-1', email: 'guest@didadi.local', displayName: 'Guest', createdAt: new Date().toISOString() },
+        workspaces: [{ id: wsId, name: 'HQ', slug: 'hq', createdAt: new Date().toISOString() }],
+        rooms: [],
+        messages: [],
+        documents: {
+          [doc2Id]: {
+            summary: {
+              id: doc2Id,
+              workspaceId: wsId,
+              roomId: null,
+              path: 'rfcs/comments.md',
+              headCommit: '41a3f248b2331b4cf390e904f3d70d9494304e34',
+              headBlob: 'blob-2',
+              sourceMessageId: null,
+              updatedAt: new Date().toISOString(),
+            },
+            content: '# Document Comments RFC\n\nContent here.',
+            revisions: [
+              {
+                commitSha: '41a3f248b2331b4cf390e904f3d70d9494304e34',
+                blobSha: 'blob-2',
+                path: 'rfcs/comments.md',
+                authorName: 'Guest',
+                subject: 'Initial',
+                committedAt: new Date().toISOString(),
+                // contentSnapshot omitted as in v1
+              },
+            ],
+          },
+        },
+        proposals: [],
+        comments: [],
+        agents: [],
+        grants: [],
+        tasks: [],
+      };
+
+      localStorage.removeItem('didadi_guest_state_v2');
+      localStorage.setItem('didadi_guest_state_v1', JSON.stringify(rawV1));
+
+      const doc = await guestApi.readDocument(wsId, doc2Id, '41a3f248b2331b4cf390e904f3d70d9494304e34');
+      expect(doc.document.content).toBeDefined();
+      expect(doc.document.content.length).toBeGreaterThan(0);
+    });
   });
 });

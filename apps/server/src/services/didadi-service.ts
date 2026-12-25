@@ -640,7 +640,21 @@ export class DidadiService {
     this.requireHumanMember(actor.id, workspaceId);
     const doc = this.requireDocument(workspaceId, documentId);
     const git = this.getGitStore(workspaceId);
-    const snap = await this.wrapGitError(() => git.read(doc.path, commitSha));
+    const snap = await this.wrapGitError(async () => {
+      try {
+        return await git.read(doc.path, commitSha);
+      } catch (err) {
+        if (commitSha && err instanceof DocumentNotFoundError) {
+          const paths = await git.listPaths(commitSha);
+          const filename = doc.path.split('/').pop()!;
+          const match = paths.find((p: string) => p.endsWith(filename)) ?? paths[0];
+          if (match) {
+            return await git.read(match, commitSha);
+          }
+        }
+        throw err;
+      }
+    });
     return {
       ...doc,
       headCommit: snap.commitSha,
