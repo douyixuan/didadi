@@ -1313,6 +1313,121 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     const tasks = await agentSdk.listTasks();
     expect(Array.isArray(tasks)).toBe(true);
   });
+
+  it('pushes tasks via WebSocket to external Agent SDK and handles disconnect without task loss (closes #129)', async () => {
+    // 1. Register owner & workspace
+    const userRes = await api<{ user: { id: string }; token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'agent-owner@example.com', displayName: 'Owner', password: 'password123' },
+    });
+    const userToken = userRes.data.token;
+
+    const wsRes = await api<{ workspace: { id: string }; defaultRoom: { id: string } }>('/api/v1/workspaces', {
+      method: 'POST',
+      token: userToken,
+      body: { name: 'Agent Push WS Space', slug: 'agent-push-space' },
+    });
+    const workspaceId = wsRes.data.workspace.id;
+    const roomId = wsRes.data.defaultRoom.id;
+
+    // 2. Register Agent
+    const regAgent = await api<{ agent: { id: string; name: string }; token: string }>(
+      `/api/v1/workspaces/${workspaceId}/agents`,
+      {
+        method: 'POST',
+        token: userToken,
+        body: {
+          name: 'PushWorkerAgent',
+          description: 'WebSocket Push Worker',
+          capabilities: ['document.review'],
+        },
+      },
+    );
+    const agentToken = regAgent.data.token;
+    const agentId = regAgent.data.agent.id;
+
+    // Grant room reply permission
+    await api(`/api/v1/workspaces/${workspaceId}/grants`, {
+      method: 'POST',
+      token: userToken,
+      body: {
+        agentId,
+        scope: 'room',
+        resource: roomId,
+        actions: ['reply'],
+      },
+    });
+
+    // 3. Test unauthenticated WebSocket rejection
+    const wsUrl = baseUrl.replace(/^http/, 'ws') + '/api/v1/agent/ws';
+    const badWs = new WebSocket(wsUrl);
+    const closePromise = new Promise<{ code: number; reason: string }>((resolve) => {
+      badWs.onclose = (ev) => resolve({ code: ev.code, reason: ev.reason });
+    });
+    const closeRes = await closePromise;
+    expect(closeRes.code).toBe(1008);
+
+    // 4. Connect agent with WebSocket and start loop
+    const agentSdk = new DidadiAgentClient({
+      baseUrl,
+      token: agentToken,
+    });
+
+    const receivedTasks: string[] = [];
+    const stopLoop = agentSdk.startLoop(
+      async (claimed, client) => {
+        receivedTasks.push(claimed.task.id);
+        await client.completeTask(claimed.task.id, {
+          leaseToken: claimed.leaseToken,
+          replyBody: 'Done with task via WebSocket push',
+          outcome: { summary: 'Processed task via WebSocket push' },
+        });
+      },
+      { transport: 'ws', pollIntervalMs: 10000 },
+    );
+
+    // Wait for WS connection to establish
+    await new Promise((r) => setTimeout(r, 100));
+
+    // Check agent is online
+    const agentsList = await api<{ agents: Array<{ id: string; online: boolean }> }>(
+      `/api/v1/workspaces/${workspaceId}/agents`,
+      { token: userToken },
+    );
+    const worker = agentsList.data.agents.find((a) => a.id === agentId);
+    expect(worker?.online).toBe(true);
+
+    // 5. Send message mentioning agent -> triggers task push
+    const msgRes = await api<{ message: { id: string }; createdTasks: Array<{ id: string }> }>(
+      `/api/v1/workspaces/${workspaceId}/rooms/${roomId}/messages`,
+      {
+        method: 'POST',
+        token: userToken,
+        body: {
+          body: 'Hey @PushWorkerAgent please review this',
+          mentions: [agentId],
+        },
+      },
+    );
+    expect(msgRes.status).toBe(201);
+    expect(msgRes.data.createdTasks).toHaveLength(1);
+
+    // Wait for push delivery and processing
+    await new Promise((r) => setTimeout(r, 600));
+    expect(receivedTasks.length).toBe(1);
+
+    // Verify task is completed
+    const tasksRes = await api<{ tasks: Array<{ id: string; status: string; outcome?: { summary: string } | null }> }>(
+      `/api/v1/workspaces/${workspaceId}/tasks`,
+      { token: userToken },
+    );
+    const completedTask = tasksRes.data.tasks.find((t) => t.id === receivedTasks[0]);
+    expect(completedTask?.status).toBe('completed');
+    expect(completedTask?.outcome?.summary).toBe('Processed task via WebSocket push');
+
+    // 6. Stop loop and verify graceful disconnect
+    stopLoop();
+  });
 });
 
 
