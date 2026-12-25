@@ -1037,6 +1037,22 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     expect(createRes.data.document.content).toContain('Second discussion point');
     expect(createRes.data.document.content).toContain('Third discussion point');
     expect(createRes.data.document.content).toContain('Materialized from #');
+    expect(createRes.data.document.content).toContain(
+      `*Source: message [${m1.data.message.id.slice(0, 8)}](message:${m1.data.message.id}) in #`,
+    );
+
+    // Verify messages received backlink metadata
+    const msgsRes = await api<{ messages: Array<{ id: string; metadata: any }> }>(
+      `/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`,
+      { token },
+    );
+    expect(msgsRes.status).toBe(200);
+    const msg1 = msgsRes.data.messages.find((m) => m.id === m1.data.message.id);
+    expect(msg1?.metadata?.materializedDocument?.documentId).toBe(createRes.data.document.id);
+    expect(msg1?.metadata?.materializedDocument?.path).toBe('rfcs/architecture-rfc.md');
+    expect(msg1?.metadata?.materializedDocuments).toEqual([
+      { documentId: createRes.data.document.id, path: 'rfcs/architecture-rfc.md', title: 'architecture-rfc' },
+    ]);
 
     // Verify idempotency
     const retryRes = await api<{ document: { id: string; headCommit: string } }>(

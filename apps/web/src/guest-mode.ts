@@ -662,7 +662,8 @@ export const guestApi = {
     const formattedDate = new Date().toISOString().split('T')[0];
 
     const messageLines = selectedMessages.map((m) => {
-      return `### ${m.senderName} (${m.createdAt})\n\n${m.body}`;
+      const shortId = m.id.slice(0, 8);
+      return `### ${m.senderName} (${m.createdAt})\n\n*Source: message [${shortId}](message:${m.id}) in #${room.name}*\n\n${m.body}`;
     });
 
     const content = [
@@ -677,7 +678,31 @@ export const guestApi = {
     ].join('\n');
 
     const firstMsgId = selectedMessages[0]?.id ?? null;
-    return guestApi.createDocument(wsId, path, content, roomId, firstMsgId);
+    const result = await guestApi.createDocument(wsId, path, content, roomId, firstMsgId);
+
+    const docEntry = {
+      documentId: result.document.id,
+      path: result.document.path,
+      title: docTitle,
+    };
+    const updatedState = loadState();
+    for (const msg of updatedState.messages) {
+      if (messageIds.includes(msg.id)) {
+        const existingDocs = msg.metadata?.materializedDocuments ?? [];
+        const updatedDocs = existingDocs.some((d) => d.documentId === result.document.id)
+          ? existingDocs
+          : [...existingDocs, docEntry];
+        msg.metadata = {
+          ...msg.metadata,
+          materializedDocument: docEntry,
+          materializedDocuments: updatedDocs,
+        };
+        emit({ type: 'message.created', workspaceId: wsId, message: msg });
+      }
+    }
+    saveState(updatedState);
+
+    return result;
   },
 
   readDocument: async (_wsId: string, docId: string, commit?: string) => {

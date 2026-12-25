@@ -285,13 +285,14 @@ export function App() {
     setUser(u);
   }
 
-  async function handleOpenDocument(doc: DocumentSummary, explicitWsId?: string) {
+  async function handleOpenDocument(doc: DocumentSummary | string, explicitWsId?: string) {
     const wsId = explicitWsId ?? activeWs?.id;
     if (!wsId) return;
+    const docId = typeof doc === 'string' ? doc : doc.id;
     const [{ document }, { revisions }, { comments: docComments }] = await Promise.all([
-      api.readDocument(wsId, doc.id),
-      api.documentHistory(wsId, doc.id),
-      api.listDocumentComments(wsId, doc.id),
+      api.readDocument(wsId, docId),
+      api.documentHistory(wsId, docId),
+      api.listDocumentComments(wsId, docId),
     ]);
     setActiveDoc(document);
     setHistory(revisions);
@@ -305,7 +306,7 @@ export function App() {
     setMobileTab('document');
     setIsMobileDrawerOpen(false);
 
-    const savedDraft = user ? loadDraft(user.id, wsId, doc.id) : null;
+    const savedDraft = user ? loadDraft(user.id, wsId, docId) : null;
     if (savedDraft && savedDraft.content !== document.content) {
       setPendingDraft(savedDraft);
       setDraft(document.content);
@@ -424,6 +425,27 @@ export function App() {
         const rest = prev.filter((d) => d.id !== doc.id);
         return [...rest, doc].sort((a, b) => a.path.localeCompare(b.path));
       });
+      const docTitle = doc.path.replace(/\.md$/, '').split('/').pop() ?? doc.path;
+      const docLink = { documentId: doc.id, path: doc.path, title: docTitle };
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (selectedMessageIds.includes(m.id)) {
+            const existingDocs = m.metadata?.materializedDocuments ?? [];
+            const updatedDocs = existingDocs.some((d) => d.documentId === doc.id)
+              ? existingDocs
+              : [...existingDocs, docLink];
+            return {
+              ...m,
+              metadata: {
+                ...m.metadata,
+                materializedDocument: docLink,
+                materializedDocuments: updatedDocs,
+              },
+            };
+          }
+          return m;
+        }),
+      );
       setActiveDoc(doc);
       setDraft(doc.content);
       setSelectedMessageIds([]);
@@ -960,6 +982,7 @@ export function App() {
                               const found = rooms.find((r) => r.id === activeDoc.roomId);
                               if (found) setActiveRoom(found);
                             }
+                            setMobileTab('room');
                             setStatusNotice('Document materialized from source room discussion');
                           }}
                           className="inline-flex items-center gap-1 rounded border border-indigo-800 bg-indigo-950/60 px-2 py-0.5 text-xs text-indigo-300 hover:bg-indigo-900/60"
@@ -1439,6 +1462,22 @@ export function App() {
                       <span>{new Date(activeThreadRoot.createdAt).toLocaleTimeString()}</span>
                     </div>
                     <p className="mt-1 whitespace-pre-wrap text-slate-200">{activeThreadRoot.body}</p>
+                    {((activeThreadRoot.metadata?.materializedDocuments && activeThreadRoot.metadata.materializedDocuments.length > 0) || activeThreadRoot.metadata?.materializedDocument) && (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {(activeThreadRoot.metadata.materializedDocuments ?? [activeThreadRoot.metadata.materializedDocument!]).map((docLink) => (
+                          <button
+                            key={docLink.documentId}
+                            type="button"
+                            onClick={() => handleOpenDocument(docLink.documentId)}
+                            className="inline-flex items-center gap-1 rounded border border-indigo-700/60 bg-indigo-950/70 px-2 py-0.5 text-xs font-medium text-indigo-300 hover:bg-indigo-900 hover:text-white transition-colors"
+                            title={`Open materialized document: ${docLink.path}`}
+                          >
+                            <FileText className="h-3 w-3" />
+                            <span>📄 {docLink.path}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <div className="my-2 flex items-center gap-2 text-xs text-slate-500">
@@ -1465,6 +1504,22 @@ export function App() {
                           <span>{new Date(m.createdAt).toLocaleTimeString()}</span>
                         </div>
                         <p className="mt-1 whitespace-pre-wrap text-slate-200">{m.body}</p>
+                        {((m.metadata?.materializedDocuments && m.metadata.materializedDocuments.length > 0) || m.metadata?.materializedDocument) && (
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {(m.metadata.materializedDocuments ?? [m.metadata.materializedDocument!]).map((docLink) => (
+                              <button
+                                key={docLink.documentId}
+                                type="button"
+                                onClick={() => handleOpenDocument(docLink.documentId)}
+                                className="inline-flex items-center gap-1 rounded border border-indigo-700/60 bg-indigo-950/70 px-2 py-0.5 text-xs font-medium text-indigo-300 hover:bg-indigo-900 hover:text-white transition-colors"
+                                title={`Open materialized document: ${docLink.path}`}
+                              >
+                                <FileText className="h-3 w-3" />
+                                <span>📄 {docLink.path}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     ))}
                 </div>
@@ -1587,6 +1642,23 @@ export function App() {
                         )}
 
                         <p className="mt-1 whitespace-pre-wrap text-slate-200">{m.body}</p>
+
+                        {((m.metadata?.materializedDocuments && m.metadata.materializedDocuments.length > 0) || m.metadata?.materializedDocument) && (
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {(m.metadata.materializedDocuments ?? [m.metadata.materializedDocument!]).map((docLink) => (
+                              <button
+                                key={docLink.documentId}
+                                type="button"
+                                onClick={() => handleOpenDocument(docLink.documentId)}
+                                className="inline-flex items-center gap-1 rounded border border-indigo-700/60 bg-indigo-950/70 px-2 py-0.5 text-xs font-medium text-indigo-300 hover:bg-indigo-900 hover:text-white transition-colors"
+                                title={`Open materialized document: ${docLink.path}`}
+                              >
+                                <FileText className="h-3 w-3" />
+                                <span>📄 {docLink.path}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
 
                         {replyCount > 0 && (
                           <div className="mt-2 border-t border-slate-800/60 pt-1">
