@@ -3,14 +3,18 @@ import type {
   DocumentComment,
   DocumentProposal,
   DocumentRevision,
+  DocumentSearchResult,
   DocumentSnapshot,
   DocumentSummary,
   Grant,
   Message,
+  MessageSearchResult,
   RealtimeEvent,
   Room,
   RoomReadMarker,
   RoomUnreadSummary,
+  SearchResults,
+  SearchScope,
   Task,
   User,
   Workspace,
@@ -972,5 +976,112 @@ export const guestApi = {
     saveState(state);
     emit({ type: 'task.updated', workspaceId: wsId, task });
     return { task };
+  },
+
+  search: async (
+    wsId: string,
+    query: string,
+    scope: SearchScope = 'all',
+    limit = 20,
+  ): Promise<SearchResults> => {
+    const state = loadState();
+    const needle = query.trim().toLowerCase();
+    const matchingMessages: MessageSearchResult[] = [];
+    const matchingDocuments: DocumentSearchResult[] = [];
+
+    if (needle.length === 0) {
+      return {
+        query,
+        scope,
+        total: 0,
+        messages: [],
+        documents: [],
+      };
+    }
+
+    if (scope === 'all' || scope === 'messages') {
+      const msgs = state.messages
+        .filter((m) => m.workspaceId === wsId && m.body.toLowerCase().includes(needle))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+      for (const m of msgs) {
+        const body = m.body;
+        const lower = body.toLowerCase();
+        const matchIdx = lower.indexOf(needle);
+        const start = Math.max(0, matchIdx - 30);
+        const end = Math.min(body.length, matchIdx + needle.length + 50);
+        let snippet = body.slice(start, end).trim();
+        if (start > 0) snippet = '...' + snippet;
+        if (end < body.length) snippet = snippet + '...';
+
+        matchingMessages.push({
+          type: 'message',
+          roomId: m.roomId,
+          messageId: m.id,
+          senderName: m.senderName,
+          body: m.body,
+          snippet: snippet || body.slice(0, 80),
+          createdAt: m.createdAt,
+        });
+        if (matchingMessages.length >= limit) break;
+      }
+    }
+
+    if (scope === 'all' || scope === 'documents') {
+      const docs = Object.values(state.documents)
+        .filter((d) => d.summary.workspaceId === wsId)
+        .sort((a, b) => a.summary.path.localeCompare(b.summary.path));
+
+      for (const doc of docs) {
+        const content = doc.content;
+        const lowerContent = content.toLowerCase();
+        const lowerPath = doc.summary.path.toLowerCase();
+
+        if (lowerContent.includes(needle)) {
+          const lines = content.split('\n');
+          let matchedLineNumber: number | null = null;
+          let matchedSnippet = '';
+
+          for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            if (line !== undefined && line.toLowerCase().includes(needle)) {
+              matchedLineNumber = i + 1;
+              matchedSnippet = line.trim();
+              break;
+            }
+          }
+
+          matchingDocuments.push({
+            type: 'document',
+            documentId: doc.summary.id,
+            path: doc.summary.path,
+            commitSha: doc.summary.headCommit,
+            lineNumber: matchedLineNumber,
+            snippet: matchedSnippet || content.slice(0, 100),
+            updatedAt: doc.summary.updatedAt,
+          });
+        } else if (lowerPath.includes(needle)) {
+          matchingDocuments.push({
+            type: 'document',
+            documentId: doc.summary.id,
+            path: doc.summary.path,
+            commitSha: doc.summary.headCommit,
+            lineNumber: null,
+            snippet: doc.summary.path,
+            updatedAt: doc.summary.updatedAt,
+          });
+        }
+
+        if (matchingDocuments.length >= limit) break;
+      }
+    }
+
+    return {
+      query,
+      scope,
+      total: matchingMessages.length + matchingDocuments.length,
+      messages: matchingMessages,
+      documents: matchingDocuments,
+    };
   },
 };
