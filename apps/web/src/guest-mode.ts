@@ -1,5 +1,6 @@
 import type {
   Agent,
+  Attachment,
   DocumentComment,
   DocumentProposal,
   DocumentRevision,
@@ -42,6 +43,7 @@ interface GuestState {
   grants: Grant[];
   tasks: Task[];
   readMarkers?: Record<string, string>;
+  attachments?: Record<string, { attachment: Attachment; contentBase64: string }>;
 }
 
 const listeners = new Set<(ev: RealtimeEvent) => void>();
@@ -464,7 +466,11 @@ export const guestApi = {
     roomId: string,
     body: string,
     mentions: string[] = [],
-    options?: { threadRootId?: string | null; replyToMessageId?: string | null },
+    options?: {
+      threadRootId?: string | null;
+      replyToMessageId?: string | null;
+      attachments?: Attachment[];
+    },
   ) => {
     const state = loadState();
     const now = new Date().toISOString();
@@ -479,7 +485,7 @@ export const guestApi = {
       senderName: state.user.displayName,
       body,
       mentions,
-      metadata: null,
+      metadata: options?.attachments && options.attachments.length > 0 ? { attachments: options.attachments } : null,
       createdAt: now,
     };
     state.messages.push(message);
@@ -1091,5 +1097,40 @@ export const guestApi = {
       messages: matchingMessages,
       documents: matchingDocuments,
     };
+  },
+
+  uploadAttachment: async (wsId: string, filename: string, contentType: string, contentBase64: string) => {
+    const state = loadState();
+    const binary = atob(contentBase64);
+    const byteSize = binary.length;
+    if (byteSize > 5 * 1024 * 1024) {
+      throw new Error('Attachment exceeds maximum allowed size of 5 MiB');
+    }
+    const id = crypto.randomUUID();
+    const now = new Date().toISOString();
+    const sha256 = fakeSha(`${filename}:${byteSize}:${contentBase64.slice(0, 32)}`).repeat(2).slice(0, 64);
+    const attachment: Attachment = {
+      id,
+      workspaceId: wsId,
+      uploadedBy: state.user.id,
+      filename: filename.trim() || 'attachment.bin',
+      contentType: contentType.trim() || 'application/octet-stream',
+      byteSize,
+      sha256,
+      createdAt: now,
+    };
+    if (!state.attachments) {
+      state.attachments = {};
+    }
+    state.attachments[id] = { attachment, contentBase64 };
+    saveState(state);
+    return { attachment };
+  },
+
+  getAttachment: async (_wsId: string, attachmentId: string) => {
+    const state = loadState();
+    const rec = state.attachments?.[attachmentId];
+    if (!rec) throw new Error('Attachment not found');
+    return rec;
   },
 };

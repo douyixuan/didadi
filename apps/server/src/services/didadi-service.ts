@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   ConflictError,
@@ -10,6 +11,7 @@ import {
 import type {
   Agent,
   AgentRepoFile,
+  Attachment,
   AuditEvent,
   ClaimedTask,
   CodeCitation,
@@ -145,10 +147,12 @@ export class DidadiService {
   private readonly auditEvents: AuditEvent[] = [];
   private readonly gitStores = new Map<string, GitDocumentStore>();
   private readonly gitRepoBindings = new Map<string, GitRepoBindingRecord>();
+  private readonly attachments = new Map<string, Attachment>();
 
   constructor(options: DidadiServiceOptions) {
     this.dataDir = options.dataDir;
     this.hub = options.hub;
+    mkdirSync(join(this.dataDir, 'attachments'), { recursive: true });
   }
 
   // --- Auth ---
@@ -363,7 +367,7 @@ export class DidadiService {
       senderName: actor.displayName,
       body: input.body,
       mentions: input.mentions,
-      metadata: null,
+      metadata: input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : null,
       createdAt: new Date().toISOString(),
     };
     this.messages.set(message.id, message);
@@ -1736,6 +1740,64 @@ export class DidadiService {
       this.gitStores.set(workspaceId, store);
     }
     return store;
+  }
+
+  // --- Attachments ---
+
+  uploadAttachment(
+    actor: User,
+    workspaceId: string,
+    filename: string,
+    contentType: string,
+    buffer: Buffer,
+  ): Attachment {
+    this.requireHumanMember(actor.id, workspaceId);
+    const maxBytes = 5 * 1024 * 1024;
+    if (buffer.length > maxBytes) {
+      throw new AppError(413, 'ATTACHMENT_TOO_LARGE', 'Attachment exceeds maximum allowed size of 5 MiB.');
+    }
+    const sha256 = createHash('sha256').update(buffer).digest('hex');
+    const attachDir = join(this.dataDir, 'attachments');
+    mkdirSync(attachDir, { recursive: true });
+    const filePath = join(attachDir, sha256);
+    if (!existsSync(filePath)) {
+      writeFileSync(filePath, buffer);
+    }
+    const attachment: Attachment = {
+      id: randomUUID(),
+      workspaceId,
+      uploadedBy: actor.id,
+      filename: filename.trim() || 'attachment.bin',
+      contentType: contentType.trim() || 'application/octet-stream',
+      byteSize: buffer.length,
+      sha256,
+      createdAt: new Date().toISOString(),
+    };
+    this.attachments.set(attachment.id, attachment);
+    this.recordAudit(workspaceId, 'human', actor.id, 'attachment.upload', 'attachment', attachment.id, {
+      filename: attachment.filename,
+      byteSize: attachment.byteSize,
+      sha256: attachment.sha256,
+    });
+    return attachment;
+  }
+
+  getAttachment(
+    actor: User,
+    workspaceId: string,
+    attachmentId: string,
+  ): { attachment: Attachment; buffer: Buffer } {
+    this.requireHumanMember(actor.id, workspaceId);
+    const attachment = this.attachments.get(attachmentId);
+    if (!attachment || attachment.workspaceId !== workspaceId) {
+      throw new AppError(404, 'ATTACHMENT_NOT_FOUND', 'Attachment not found in this workspace.');
+    }
+    const filePath = join(this.dataDir, 'attachments', attachment.sha256);
+    if (!existsSync(filePath)) {
+      throw new AppError(404, 'ATTACHMENT_FILE_MISSING', 'Attachment file content missing from disk storage.');
+    }
+    const buffer = readFileSync(filePath);
+    return { attachment, buffer };
   }
 
   private addMemberRecord(record: MemberRecord): void {

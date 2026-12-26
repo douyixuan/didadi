@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bot,
@@ -14,6 +14,7 @@ import {
   LogOut,
   Menu,
   MessageSquare,
+  Paperclip,
   Pencil,
   Plus,
   Quote,
@@ -24,6 +25,7 @@ import {
 } from 'lucide-react';
 import type {
   Agent,
+  Attachment,
   DocumentComment,
   DocumentProposal,
   DocumentRevision,
@@ -84,6 +86,8 @@ export function App() {
     currentBlob?: string;
   } | null>(null);
   const [replyToMessage, setReplyToMessage] = useState<Message | null>(null);
+  const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [activeThreadRoot, setActiveThreadRoot] = useState<Message | null>(null);
   const [threadReplyText, setThreadReplyText] = useState('');
   const [threadReplies, setThreadReplies] = useState<Message[]>([]);
@@ -573,20 +577,57 @@ export function App() {
     setRegisteredToken(token);
   }
 
+  async function handleAttachFile(e: React.ChangeEvent<HTMLInputElement>) {
+    if (!activeWs || !e.target.files || e.target.files.length === 0) return;
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setError('File exceeds maximum size limit of 5 MiB');
+      return;
+    }
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const res = reader.result as string;
+          const commaIdx = res.indexOf(',');
+          resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : res);
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      const { attachment } = await api.uploadAttachment(
+        activeWs.id,
+        file.name,
+        file.type || 'application/octet-stream',
+        base64,
+      );
+      setPendingAttachments((prev) => [...prev, attachment]);
+      setStatusNotice(`Attached ${attachment.filename}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to upload attachment');
+    }
+  }
+
   async function handleSendMessage(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeWs || !activeRoom || !newMessage.trim()) return;
+    if (!activeWs || !activeRoom || (!newMessage.trim() && pendingAttachments.length === 0)) return;
     const mentions = mentionAgentId ? [mentionAgentId] : [];
     await api.sendMessage(
       activeWs.id,
       activeRoom.id,
-      newMessage.trim(),
+      newMessage.trim() || `[Attached ${pendingAttachments.length} file${pendingAttachments.length > 1 ? 's' : ''}]`,
       mentions,
-      replyToMessage ? { replyToMessageId: replyToMessage.id } : undefined,
+      {
+        ...(replyToMessage ? { replyToMessageId: replyToMessage.id } : {}),
+        ...(pendingAttachments.length > 0 ? { attachments: pendingAttachments } : {}),
+      },
     );
     setNewMessage('');
     setMentionAgentId('');
     setReplyToMessage(null);
+    setPendingAttachments([]);
   }
 
   async function handleSendThreadReply(e: React.FormEvent) {
@@ -1741,6 +1782,28 @@ export function App() {
                           </div>
                         )}
 
+                        {m.metadata?.attachments && m.metadata.attachments.length > 0 && (
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {m.metadata.attachments.map((att) => (
+                              <a
+                                key={att.id}
+                                href={`/api/v1/workspaces/${m.workspaceId}/attachments/${att.id}`}
+                                download={att.filename}
+                                className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-xs text-slate-300 hover:bg-slate-700 hover:text-white transition-colors"
+                                title={`Download ${att.filename} (${(att.byteSize / 1024).toFixed(1)} KB)`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                <Paperclip className="h-3 w-3" />
+                                <span>📎 {att.filename}</span>
+                                <span className="text-[10px] text-slate-400">
+                                  ({(att.byteSize / 1024).toFixed(1)} KB)
+                                </span>
+                              </a>
+                            ))}
+                          </div>
+                        )}
+
                         {replyCount > 0 && (
                           <div className="mt-2 border-t border-slate-800/60 pt-1">
                             <button
@@ -1816,7 +1879,44 @@ export function App() {
                       ))}
                     </select>
                   )}
+                  {pendingAttachments.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {pendingAttachments.map((att) => (
+                        <div
+                          key={att.id}
+                          className="inline-flex items-center gap-1 rounded border border-indigo-700/60 bg-indigo-950/60 px-2 py-0.5 text-xs text-indigo-300"
+                        >
+                          <Paperclip className="h-3 w-3" />
+                          <span>{att.filename}</span>
+                          <span className="text-[10px] text-slate-400">
+                            ({(att.byteSize / 1024).toFixed(1)} KB)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setPendingAttachments((prev) => prev.filter((p) => p.id !== att.id))}
+                            className="ml-1 text-slate-400 hover:text-white"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <div className="flex gap-2">
+                    <input
+                      type="file"
+                      ref={fileInputRef}
+                      onChange={handleAttachFile}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-2 text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+                      title="Attach file (up to 5 MiB)"
+                    >
+                      <Paperclip className="h-4 w-4" />
+                    </button>
                     <input
                       type="text"
                       value={newMessage}
