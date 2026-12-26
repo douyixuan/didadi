@@ -123,6 +123,28 @@ export function App() {
   }, [user]);
 
   useEffect(() => {
+    setActiveDoc(null);
+    setDraft('');
+    setHistory([]);
+    setProposals([]);
+    setComments([]);
+    setNewComment('');
+    setCommentLine('');
+    setPendingDraft(null);
+    setConflictDetails(null);
+    setSelectedMessageIds([]);
+    setPreviewRevision(null);
+    setPreviewContent(null);
+    setShowHistoryDrawer(false);
+    setShowDiff(false);
+    setIsMoveModalOpen(false);
+    setIsDocFromMessagesModalOpen(false);
+    setReplyToMessage(null);
+    setActiveThreadRoot(null);
+    setThreadReplies([]);
+    setMessages([]);
+    setCommentError(null);
+
     if (!activeWs) return;
     const wsId = activeWs.id;
     Promise.all([
@@ -146,6 +168,11 @@ export function App() {
       setUnreadCounts(counts);
       if (d.documents[0]) {
         void handleOpenDocument(d.documents[0], wsId);
+      } else {
+        setActiveDoc(null);
+        setDraft('');
+        setHistory([]);
+        setComments([]);
       }
     });
 
@@ -318,14 +345,14 @@ export function App() {
 
   function handleDraftChange(value: string) {
     setDraft(value);
-    if (user && activeWs && activeDoc) {
+    if (user && activeWs && activeDoc && activeDoc.workspaceId === activeWs.id) {
       saveDraft(user.id, activeWs.id, activeDoc.id, value, activeDoc.headBlob);
     }
   }
 
   async function handleAddComment(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeWs || !activeDoc || !newComment.trim()) return;
+    if (!activeWs || !activeDoc || activeDoc.workspaceId !== activeWs.id || !newComment.trim()) return;
     setCommentError(null);
     const lineCount = activeDoc.content.split('\n').length;
     let lineStart: number | undefined;
@@ -355,7 +382,7 @@ export function App() {
   }
 
   async function handleMoveDocument() {
-    if (!activeWs || !activeDoc || previewRevision) return;
+    if (!activeWs || !activeDoc || activeDoc.workspaceId !== activeWs.id || previewRevision) return;
     const targetPath = moveNewPath.trim();
     if (!targetPath || targetPath === activeDoc.path) return;
     try {
@@ -457,7 +484,7 @@ export function App() {
     }
   }
   async function handleSaveDocument() {
-    if (!activeWs || !activeDoc) return;
+    if (!activeWs || !activeDoc || activeDoc.workspaceId !== activeWs.id) return;
     setError(null);
     setConflictDetails(null);
     try {
@@ -955,7 +982,7 @@ export function App() {
           <main className={`flex flex-col overflow-hidden border-r border-slate-800 ${
             mobileTab === 'document' ? 'flex-1 md:flex md:col-span-5 lg:col-span-5' : 'hidden md:flex md:col-span-5 lg:col-span-5'
           }`}>
-            {activeDoc ? (
+            {activeDoc && activeDoc.workspaceId === activeWs?.id ? (
               <>
                 <div className="flex items-center justify-between border-b border-slate-800 px-4 py-2.5">
                   <div className="flex items-center gap-3">

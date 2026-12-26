@@ -705,9 +705,9 @@ export const guestApi = {
     return result;
   },
 
-  readDocument: async (_wsId: string, docId: string, commit?: string) => {
+  readDocument: async (wsId: string, docId: string, commit?: string) => {
     const rec = loadState().documents[docId];
-    if (!rec) throw new Error('Document not found');
+    if (!rec || rec.summary.workspaceId !== wsId) throw new Error('Document not found in this workspace');
     if (commit) {
       const rev = rec.revisions.find((r) => r.commitSha === commit || r.commitSha.startsWith(commit));
       if (!rev) throw new Error(`Revision ${commit} not found`);
@@ -730,7 +730,7 @@ export const guestApi = {
   moveDocument: async (wsId: string, docId: string, newPath: string) => {
     const state = loadState();
     const rec = state.documents[docId];
-    if (!rec) throw new Error('Document not found');
+    if (!rec || rec.summary.workspaceId !== wsId) throw new Error('Document not found in this workspace');
     const trimmedPath = newPath.trim();
     if (!trimmedPath || !trimmedPath.endsWith('.md') || trimmedPath.length > 240 || trimmedPath.startsWith('/') || trimmedPath.includes('..')) {
       throw new Error('Invalid document path: must be a relative path ending in .md (1..240 chars)');
@@ -762,7 +762,7 @@ export const guestApi = {
   saveDocument: async (wsId: string, docId: string, content: string, _baseBlob: string | null, roomId?: string) => {
     const state = loadState();
     const rec = state.documents[docId];
-    if (!rec) throw new Error('Document not found');
+    if (!rec || rec.summary.workspaceId !== wsId) throw new Error('Document not found in this workspace');
     const now = new Date().toISOString();
     const commitSha = fakeSha(`${docId}:${content}:${now}`);
     const blobSha = fakeSha(content);
@@ -821,13 +821,21 @@ export const guestApi = {
     return { document: { ...rec.summary, content, merged: false } };
   },
 
-  documentHistory: async (_wsId: string, docId: string) => ({
-    revisions: loadState().documents[docId]?.revisions ?? [],
-  }),
+  documentHistory: async (wsId: string, docId: string) => {
+    const rec = loadState().documents[docId];
+    if (!rec || rec.summary.workspaceId !== wsId) throw new Error('Document not found in this workspace');
+    return {
+      revisions: rec.revisions ?? [],
+    };
+  },
 
-  listDocumentComments: async (_wsId: string, docId: string) => ({
-    comments: loadState().comments.filter((c) => c.documentId === docId),
-  }),
+  listDocumentComments: async (wsId: string, docId: string) => {
+    const rec = loadState().documents[docId];
+    if (!rec || rec.summary.workspaceId !== wsId) throw new Error('Document not found in this workspace');
+    return {
+      comments: loadState().comments.filter((c) => c.documentId === docId && c.workspaceId === wsId),
+    };
+  },
 
   createDocumentComment: async (
     wsId: string,
@@ -837,7 +845,7 @@ export const guestApi = {
   ) => {
     const state = loadState();
     const rec = state.documents[docId];
-    if (!rec) throw new Error('Document not found');
+    if (!rec || rec.summary.workspaceId !== wsId) throw new Error('Document not found in this workspace');
     const lines = rec.content.split('\n');
     const totalLines = lines.length;
     const now = new Date().toISOString();
