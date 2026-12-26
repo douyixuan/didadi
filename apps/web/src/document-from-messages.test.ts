@@ -114,4 +114,30 @@ describe('Create Document From Messages (Guest Mode)', () => {
       ),
     ).rejects.toThrow('One or more selected messages were not found in this room');
   });
+
+  it('updates message backlinks to the new path across move and reload (closes #162)', async () => {
+    // 1. Materialize messages into a new document
+    const { document: doc } = await guestApi.createDocumentFromMessages(
+      wsId,
+      'qa/source-rename-20261226.md',
+      roomId,
+      [msg1Id, msg2Id],
+    );
+
+    // 2. Move document to new path
+    await guestApi.moveDocument(wsId, doc.id, 'qa/moved-source-20261226.md');
+
+    // 3. Check messages immediately
+    const { messages: updatedMessages } = await guestApi.listMessages(wsId, roomId);
+    const m1 = updatedMessages.find((m) => m.id === msg1Id);
+    const m2 = updatedMessages.find((m) => m.id === msg2Id);
+
+    expect(m1?.metadata?.materializedDocument?.path).toBe('qa/moved-source-20261226.md');
+    expect(m1?.metadata?.materializedDocument?.title).toBe('moved-source-20261226');
+    expect(m1?.metadata?.materializedDocuments?.[0]?.path).toBe('qa/moved-source-20261226.md');
+
+    expect(m2?.metadata?.materializedDocument?.path).toBe('qa/moved-source-20261226.md');
+    expect(m2?.metadata?.materializedDocument?.title).toBe('moved-source-20261226');
+    expect(m2?.metadata?.materializedDocuments?.[0]?.path).toBe('qa/moved-source-20261226.md');
+  });
 });

@@ -771,6 +771,36 @@ export class DidadiService {
       updatedAt: new Date().toISOString(),
     };
     this.documents.set(updated.id, updated);
+
+    // Update message backlinks referencing this document
+    const newTitle = updated.path.replace(/\.md$/, '').split('/').pop() ?? updated.path;
+    for (const [msgId, msg] of this.messages.entries()) {
+      if (msg.workspaceId !== workspaceId) continue;
+      let msgChanged = false;
+      let updatedMatDoc = msg.metadata?.materializedDocument;
+      if (updatedMatDoc && updatedMatDoc.documentId === documentId) {
+        updatedMatDoc = { ...updatedMatDoc, path: updated.path, title: newTitle };
+        msgChanged = true;
+      }
+      let updatedMatDocs = msg.metadata?.materializedDocuments;
+      if (updatedMatDocs && updatedMatDocs.some((d) => d.documentId === documentId)) {
+        updatedMatDocs = updatedMatDocs.map((d) =>
+          d.documentId === documentId ? { ...d, path: updated.path, title: newTitle } : d,
+        );
+        msgChanged = true;
+      }
+      if (msgChanged) {
+        this.messages.set(msgId, {
+          ...msg,
+          metadata: {
+            ...msg.metadata,
+            ...(updatedMatDoc ? { materializedDocument: updatedMatDoc } : {}),
+            ...(updatedMatDocs ? { materializedDocuments: updatedMatDocs } : {}),
+          },
+        });
+      }
+    }
+
     this.hub.publish({ type: 'document.updated', workspaceId, document: updated });
     this.recordAudit(workspaceId, 'human', actor.id, 'document.move', 'document', updated.id, {
       from: doc.path,
