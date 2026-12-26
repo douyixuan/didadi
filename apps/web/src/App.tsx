@@ -18,6 +18,7 @@ import {
   Plus,
   Quote,
   Save,
+  Search,
   Send,
   X,
 } from 'lucide-react';
@@ -46,6 +47,7 @@ import {
 } from './api.js';
 import { clearDraft, loadDraft, saveDraft, type DocumentDraft } from './drafts.js';
 import { computeLineDiff, type DiffLine } from './diff.js';
+import { SearchDialog } from './components/SearchDialog.js';
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -101,6 +103,18 @@ export function App() {
   const [commentError, setCommentError] = useState<string | null>(null);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<'room' | 'document'>('room');
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsSearchOpen((prev) => !prev);
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   useEffect(() => {
     if (!getStoredToken() && !isGuestMode()) return;
@@ -341,6 +355,34 @@ export function App() {
       setPendingDraft(null);
       setDraft(document.content);
     }
+  }
+
+  function handleSelectSearchMessage(roomId: string, messageId: string) {
+    if (activeRoom?.id !== roomId) {
+      const targetRoom = rooms.find((r) => r.id === roomId);
+      if (targetRoom) setActiveRoom(targetRoom);
+    }
+    setMobileTab('room');
+    setIsMobileDrawerOpen(false);
+    setTimeout(() => {
+      const el = document.getElementById(`message-${messageId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.classList.add('ring-2', 'ring-indigo-500');
+        setTimeout(() => el.classList.remove('ring-2', 'ring-indigo-500'), 2000);
+      }
+    }, 150);
+  }
+
+  function handleSelectSearchDocument(docId: string, _lineNumber?: number | null) {
+    const targetDoc = documents.find((d) => d.id === docId);
+    if (targetDoc) {
+      void handleOpenDocument(targetDoc);
+    } else {
+      void handleOpenDocument(docId);
+    }
+    setMobileTab('document');
+    setIsMobileDrawerOpen(false);
   }
 
   function handleDraftChange(value: string) {
@@ -727,6 +769,17 @@ export function App() {
             className="inline-flex items-center gap-1 rounded-md bg-slate-800 px-2.5 py-1 text-xs hover:bg-slate-700"
           >
             <Plus className="h-3.5 w-3.5" /> Workspace
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsSearchOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-300 hover:border-slate-500 hover:text-white transition"
+            title="Search messages & documents (Cmd+K)"
+            aria-label="Search workspace"
+          >
+            <Search className="h-3.5 w-3.5 text-slate-400" />
+            <span className="hidden sm:inline">Search</span>
+            <kbd className="hidden sm:inline rounded bg-slate-800 px-1 py-0.5 text-[10px] text-slate-400 font-mono">⌘K</kbd>
           </button>
         </div>
         <div className="flex items-center gap-3 text-sm text-slate-300">
@@ -1621,7 +1674,8 @@ export function App() {
                     return (
                       <div
                         key={m.id}
-                        className="group rounded-lg border border-slate-800/80 bg-slate-900/70 p-3 text-sm"
+                        id={`message-${m.id}`}
+                        className="group rounded-lg border border-slate-800/80 bg-slate-900/70 p-3 text-sm transition"
                       >
                         <div className="flex items-center justify-between text-xs text-slate-400">
                           <label className="flex items-center gap-2 cursor-pointer select-none">
@@ -1924,6 +1978,15 @@ export function App() {
           </div>
         </div>
       )}
+
+      {/* Global Quick Search Modal */}
+      <SearchDialog
+        isOpen={isSearchOpen}
+        onClose={() => setIsSearchOpen(false)}
+        workspaceId={activeWs?.id}
+        onSelectMessage={handleSelectSearchMessage}
+        onSelectDocument={handleSelectSearchDocument}
+      />
     </div>
   );
 }

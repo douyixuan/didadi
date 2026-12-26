@@ -11,6 +11,8 @@ import type {
   Room,
   RoomReadMarker,
   RoomUnreadSummary,
+  SearchResults,
+  SearchScope,
   Task,
   User,
   Workspace,
@@ -335,6 +337,13 @@ export const api = {
           method: 'POST',
           body: {},
         }),
+
+  search: (wsId: string, q: string, scope: SearchScope = 'all', limit = 20) =>
+    isGuestMode()
+      ? guestApi.search(wsId, q, scope, limit)
+      : req<SearchResults>(
+          `/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(scope)}&limit=${limit}`,
+        ),
 };
 
 export function connectRealtime(
