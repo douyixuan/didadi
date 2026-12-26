@@ -404,6 +404,7 @@ export class DidadiService {
       const pub = this.toPublicTask(task);
       createdTasks.push(pub);
       this.hub.publish({ type: 'task.updated', workspaceId, task: pub });
+      this.hub.notifyAgentTask(agent.id, pub);
       this.recordAudit(workspaceId, 'human', actor.id, 'task.create', 'task', task.id, {
         agentId: agent.id,
         roomId: room.id,
@@ -1051,6 +1052,7 @@ export class DidadiService {
         const pub = this.toPublicTask(task);
         createdTasks.push(pub);
         this.hub.publish({ type: 'task.updated', workspaceId, task: pub });
+        this.hub.notifyAgentTask(agent.id, pub);
         this.recordAudit(workspaceId, 'human', actor.id, 'task.create', 'task', task.id, {
           agentId: agent.id,
           documentId: doc.id,
@@ -1483,6 +1485,9 @@ export class DidadiService {
     task.updatedAt = new Date().toISOString();
     const pub = this.toPublicTask(task);
     this.hub.publish({ type: 'task.updated', workspaceId: task.workspaceId, task: pub });
+    if (task.status === 'queued') {
+      this.hub.notifyAgentTask(task.agentId, pub);
+    }
     this.recordAudit(task.workspaceId, 'agent', agent.id, 'task.fail', 'task', task.id, {
       reason: input.reason,
       retryable: input.retryable,

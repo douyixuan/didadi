@@ -21,6 +21,14 @@ export interface DidadiAgentClientOptions {
   baseUrl: string;
   token: string;
   fetchImpl?: typeof fetch;
+  WebSocketImpl?: any;
+}
+
+export interface AgentLoopOptions {
+  transport?: 'ws' | 'poll';
+  pollIntervalMs?: number;
+  heartbeatIntervalMs?: number;
+  onError?: (err: unknown) => void;
 }
 
 export class DidadiAgentError extends Error {
@@ -42,11 +50,13 @@ export class DidadiAgentClient {
   private readonly baseUrl: string;
   private readonly token: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly WebSocketImpl?: any;
 
   constructor(options: DidadiAgentClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.token = options.token;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.WebSocketImpl = options.WebSocketImpl;
   }
 
   async whoami(): Promise<Agent> {
@@ -161,44 +171,137 @@ export class DidadiAgentClient {
   }
 
   /**
-   * Runs a resilient outbound polling + heartbeat loop for an external Agent runtime.
+   * Runs a resilient outbound task dispatch loop for an external Agent runtime.
+   * Supports 'ws' (real-time WebSocket push with backoff reconnect & polling fallback)
+   * or 'poll' (HTTP polling fallback).
    * Returns a stop function for graceful shutdown.
    */
   startLoop(
     handler: (claimed: ClaimedTask, client: DidadiAgentClient) => Promise<void>,
-    options?: { pollIntervalMs?: number; heartbeatIntervalMs?: number; onError?: (err: unknown) => void },
+    options?: AgentLoopOptions,
   ): () => void {
-    const pollMs = options?.pollIntervalMs ?? 1500;
+    const transport = options?.transport ?? 'poll';
+    const pollMs = options?.pollIntervalMs ?? (transport === 'ws' ? 5000 : 1500);
     const hbMs = options?.heartbeatIntervalMs ?? 15_000;
     let stopped = false;
+    let ws: any = null;
+    let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
+    let reconnectDelay = 1000;
+    let isProcessing = false;
+
+    const processNext = async () => {
+      if (stopped || isProcessing) return;
+      isProcessing = true;
+      try {
+        while (!stopped) {
+          const claimed = await this.claimTask();
+          if (!claimed) break;
+          await handler(claimed, this);
+        }
+      } catch (err) {
+        options?.onError?.(err);
+      } finally {
+        isProcessing = false;
+      }
+    };
 
     const hbTimer = setInterval(() => {
       if (!stopped) {
-        void this.heartbeat().catch((err) => options?.onError?.(err));
+        if (ws && ws.readyState === 1) {
+          try {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          } catch {
+            void this.heartbeat().catch((err) => options?.onError?.(err));
+          }
+        } else {
+          void this.heartbeat().catch((err) => options?.onError?.(err));
+        }
       }
     }, hbMs);
 
+    // Polling loop (active in 'poll' mode, and acts as safety-net fallback in 'ws' mode)
     const poll = async () => {
       await this.heartbeat().catch((err) => options?.onError?.(err));
       while (!stopped) {
-        try {
-          const claimed = await this.claimTask();
-          if (claimed) {
-            await handler(claimed, this);
-            continue;
-          }
-        } catch (err) {
-          options?.onError?.(err);
-        }
+        await processNext();
         await new Promise((r) => setTimeout(r, pollMs));
       }
     };
 
-    void poll();
+    if (transport === 'ws') {
+      const WS = this.WebSocketImpl ?? (typeof WebSocket !== 'undefined' ? WebSocket : null);
+      if (!WS) {
+        // Fallback to polling if WebSocket constructor is unavailable
+        void poll();
+      } else {
+        const connectWs = () => {
+          if (stopped) return;
+          try {
+            const proto = this.baseUrl.startsWith('https') ? 'wss:' : 'ws:';
+            const host = this.baseUrl.replace(/^https?:\/\//, '');
+            const wsUrl = `${proto}//${host}/api/v1/agent/ws`;
+            ws = new WS(wsUrl, {
+              headers: {
+                authorization: `Bearer ${this.token}`,
+              },
+            });
+
+            ws.onopen = () => {
+              reconnectDelay = 1000;
+              void processNext();
+            };
+
+            ws.onmessage = (event: any) => {
+              try {
+                const data = JSON.parse(String(event.data));
+                if (data.type === 'task.queued') {
+                  void processNext();
+                }
+              } catch {
+                // ignore non-json frames
+              }
+            };
+
+            ws.onerror = (err: any) => {
+              options?.onError?.(err);
+            };
+
+            ws.onclose = () => {
+              ws = null;
+              if (!stopped) {
+                reconnectTimeout = setTimeout(() => {
+                  reconnectDelay = Math.min(reconnectDelay * 1.5, 15000);
+                  connectWs();
+                }, reconnectDelay);
+              }
+            };
+          } catch (err) {
+            options?.onError?.(err);
+            if (!stopped) {
+              reconnectTimeout = setTimeout(connectWs, reconnectDelay);
+            }
+          }
+        };
+
+        connectWs();
+        void poll();
+      }
+    } else {
+      void poll();
+    }
 
     return () => {
       stopped = true;
       clearInterval(hbTimer);
+      if (reconnectTimeout) clearTimeout(reconnectTimeout);
+      if (ws) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+        ws = null;
+      }
     };
   }
 

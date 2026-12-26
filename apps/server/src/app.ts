@@ -663,5 +663,43 @@ export async function createServer(config: ServerConfig): Promise<{
     },
   );
 
+  // --- Agent WebSocket for Task Push Dispatch ---
+
+  app.get(
+    '/api/v1/agent/ws',
+    { websocket: true },
+    (socket, req) => {
+      // Must authenticate strictly via Authorization: Bearer header, never token query
+      const token = bearerToken(req);
+      if (!token) {
+        socket.close(1008, 'Authorization header required');
+        return;
+      }
+      try {
+        const agent = service.authenticateAgent(token);
+        service.agentHeartbeat(agent);
+        const unsubscribe = hub.subscribeAgent(agent.id, socket);
+
+        socket.on('close', () => {
+          unsubscribe();
+        });
+
+        socket.on('message', (raw: unknown) => {
+          try {
+            const data = JSON.parse(String(raw));
+            if (data.type === 'ping' || data.type === 'heartbeat') {
+              service.agentHeartbeat(agent);
+              socket.send(JSON.stringify({ type: 'pong' }));
+            }
+          } catch {
+            // ignore non-json frames
+          }
+        });
+      } catch {
+        socket.close(1008, 'unauthorized');
+      }
+    },
+  );
+
   return { app, service, hub };
 }
