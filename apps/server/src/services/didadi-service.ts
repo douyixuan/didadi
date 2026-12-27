@@ -926,6 +926,7 @@ export class DidadiService {
           type: 'message',
           messageId: m.id,
           roomId: m.roomId,
+          threadRootId: m.threadRootId ?? null,
           senderName: m.senderName,
           body: m.body,
           snippet: m.body.slice(0, 200),

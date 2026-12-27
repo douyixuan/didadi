@@ -109,4 +109,44 @@ describe('Workspace Search & SearchDialog (Issue #142)', () => {
     expect(privRes.documents).toHaveLength(1);
     expect(privRes.documents[0]!.path).toBe('top-secret.md');
   });
+
+  it('returns threadRootId for thread replies and enables parent thread navigation (Issue #166)', async () => {
+    const { workspaces } = await guestApi.listWorkspaces();
+    const wsId = workspaces[0]!.id;
+    const { rooms } = await guestApi.listRooms(wsId);
+    const room = rooms[0]!;
+
+    // Send a root message
+    const { message: rootMsg } = await guestApi.sendMessage(
+      wsId,
+      room.id,
+      'Parent root discussion message for thread test',
+    );
+
+    // Send a thread reply
+    const replyBody = 'QA synthetic thread amberorbit2712 reply';
+    const { message: replyMsg } = await guestApi.sendMessage(
+      wsId,
+      room.id,
+      replyBody,
+      [],
+      {
+        threadRootId: rootMsg.id,
+        replyToMessageId: rootMsg.id,
+      },
+    );
+
+    expect(replyMsg.threadRootId).toBe(rootMsg.id);
+
+    // Search for the thread reply text
+    const searchRes = await api.search(wsId, 'amberorbit2712', 'all');
+    expect(searchRes.total).toBe(1);
+    expect(searchRes.messages).toHaveLength(1);
+
+    const hit = searchRes.messages[0]!;
+    expect(hit.messageId).toBe(replyMsg.id);
+    expect(hit.threadRootId).toBe(rootMsg.id);
+    expect(hit.snippet).toContain('amberorbit2712');
+  });
 });
+

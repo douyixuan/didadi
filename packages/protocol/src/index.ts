@@ -535,6 +535,7 @@ export const MessageSearchResultSchema = z.object({
   type: z.literal('message'),
   roomId: z.string().uuid(),
   messageId: z.string().uuid(),
+  threadRootId: z.string().uuid().nullable().optional(),
   senderName: z.string(),
   body: z.string(),
   snippet: z.string(),

@@ -1051,6 +1051,7 @@ export const guestApi = {
           type: 'message',
           roomId: m.roomId,
           messageId: m.id,
+          threadRootId: m.threadRootId ?? null,
           senderName: m.senderName,
           body: m.body,
           snippet: snippet || body.slice(0, 80),

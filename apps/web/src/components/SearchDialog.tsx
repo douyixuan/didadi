@@ -7,7 +7,7 @@ export interface SearchDialogProps {
   isOpen: boolean;
   onClose: () => void;
   workspaceId?: string;
-  onSelectMessage: (roomId: string, messageId: string) => void;
+  onSelectMessage: (roomId: string, messageId: string, threadRootId?: string | null) => void;
   onSelectDocument: (docId: string, lineNumber?: number | null) => void;
 }
 
@@ -96,7 +96,7 @@ export function SearchDialog({
 
   function handleSelectResult(item: CombinedSearchResult) {
     if (item.itemType === 'message') {
-      onSelectMessage(item.roomId, item.messageId);
+      onSelectMessage(item.roomId, item.messageId, item.threadRootId);
     } else {
       onSelectDocument(item.documentId, item.lineNumber);
     }
@@ -272,6 +272,11 @@ export function SearchDialog({
                     <span className="flex items-center gap-1.5 font-medium text-indigo-300">
                       <MessageSquare className="h-3.5 w-3.5" />
                       <span>{item.senderName}</span>
+                      {item.threadRootId && (
+                        <span className="rounded bg-indigo-950/80 px-1.5 py-0.5 text-[10px] text-indigo-300 font-normal border border-indigo-700/50">
+                          Thread Reply
+                        </span>
+                      )}
                     </span>
                     <span className="text-slate-500">{formatDate(item.createdAt)}</span>
                   </div>
