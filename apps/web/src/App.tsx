@@ -438,6 +438,34 @@ export function App() {
       setDocuments((prev) =>
         prev.map((d) => (d.id === moved.id ? { ...d, path: moved.path, headCommit: moved.headCommit, headBlob: moved.headBlob } : d)),
       );
+      const newTitle = moved.path.replace(/\.md$/, '').split('/').pop() ?? moved.path;
+      setMessages((prev) =>
+        prev.map((m) => {
+          let changed = false;
+          let updatedMatDoc = m.metadata?.materializedDocument;
+          if (updatedMatDoc && updatedMatDoc.documentId === moved.id) {
+            updatedMatDoc = { ...updatedMatDoc, path: moved.path, title: newTitle };
+            changed = true;
+          }
+          let updatedMatDocs = m.metadata?.materializedDocuments;
+          if (updatedMatDocs && updatedMatDocs.some((d) => d.documentId === moved.id)) {
+            updatedMatDocs = updatedMatDocs.map((d) =>
+              d.documentId === moved.id ? { ...d, path: moved.path, title: newTitle } : d,
+            );
+            changed = true;
+          }
+          return changed
+            ? {
+                ...m,
+                metadata: {
+                  ...m.metadata,
+                  ...(updatedMatDoc ? { materializedDocument: updatedMatDoc } : {}),
+                  ...(updatedMatDocs ? { materializedDocuments: updatedMatDocs } : {}),
+                },
+              }
+            : m;
+        }),
+      );
       const { revisions } = await api.documentHistory(activeWs.id, activeDoc.id);
       setHistory(revisions);
       setIsMoveModalOpen(false);
@@ -1544,18 +1572,22 @@ export function App() {
                     <p className="mt-1 whitespace-pre-wrap text-slate-200">{activeThreadRoot.body}</p>
                     {((activeThreadRoot.metadata?.materializedDocuments && activeThreadRoot.metadata.materializedDocuments.length > 0) || activeThreadRoot.metadata?.materializedDocument) && (
                       <div className="mt-2 flex flex-wrap gap-1.5">
-                        {(activeThreadRoot.metadata.materializedDocuments ?? [activeThreadRoot.metadata.materializedDocument!]).map((docLink) => (
-                          <button
-                            key={docLink.documentId}
-                            type="button"
-                            onClick={() => handleOpenDocument(docLink.documentId)}
-                            className="inline-flex items-center gap-1 rounded border border-indigo-700/60 bg-indigo-950/70 px-2 py-0.5 text-xs font-medium text-indigo-300 hover:bg-indigo-900 hover:text-white transition-colors"
-                            title={`Open materialized document: ${docLink.path}`}
-                          >
-                            <FileText className="h-3 w-3" />
-                            <span>📄 {docLink.path}</span>
-                          </button>
-                        ))}
+                        {(activeThreadRoot.metadata.materializedDocuments ?? [activeThreadRoot.metadata.materializedDocument!]).map((docLink) => {
+                          const liveDoc = documents.find((d) => d.id === docLink.documentId);
+                          const displayPath = liveDoc ? liveDoc.path : docLink.path;
+                          return (
+                            <button
+                              key={docLink.documentId}
+                              type="button"
+                              onClick={() => handleOpenDocument(docLink.documentId)}
+                              className="inline-flex items-center gap-1 rounded border border-indigo-700/60 bg-indigo-950/70 px-2 py-0.5 text-xs font-medium text-indigo-300 hover:bg-indigo-900 hover:text-white transition-colors"
+                              title={`Open materialized document: ${displayPath}`}
+                            >
+                              <FileText className="h-3 w-3" />
+                              <span>📄 {displayPath}</span>
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1586,18 +1618,22 @@ export function App() {
                         <p className="mt-1 whitespace-pre-wrap text-slate-200">{m.body}</p>
                         {((m.metadata?.materializedDocuments && m.metadata.materializedDocuments.length > 0) || m.metadata?.materializedDocument) && (
                           <div className="mt-2 flex flex-wrap gap-1.5">
-                            {(m.metadata.materializedDocuments ?? [m.metadata.materializedDocument!]).map((docLink) => (
-                              <button
-                                key={docLink.documentId}
-                                type="button"
-                                onClick={() => handleOpenDocument(docLink.documentId)}
-                                className="inline-flex items-center gap-1 rounded border border-indigo-700/60 bg-indigo-950/70 px-2 py-0.5 text-xs font-medium text-indigo-300 hover:bg-indigo-900 hover:text-white transition-colors"
-                                title={`Open materialized document: ${docLink.path}`}
-                              >
-                                <FileText className="h-3 w-3" />
-                                <span>📄 {docLink.path}</span>
-                              </button>
-                            ))}
+                            {(m.metadata.materializedDocuments ?? [m.metadata.materializedDocument!]).map((docLink) => {
+                              const liveDoc = documents.find((d) => d.id === docLink.documentId);
+                              const displayPath = liveDoc ? liveDoc.path : docLink.path;
+                              return (
+                                <button
+                                  key={docLink.documentId}
+                                  type="button"
+                                  onClick={() => handleOpenDocument(docLink.documentId)}
+                                  className="inline-flex items-center gap-1 rounded border border-indigo-700/60 bg-indigo-950/70 px-2 py-0.5 text-xs font-medium text-indigo-300 hover:bg-indigo-900 hover:text-white transition-colors"
+                                  title={`Open materialized document: ${displayPath}`}
+                                >
+                                  <FileText className="h-3 w-3" />
+                                  <span>📄 {displayPath}</span>
+                                </button>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -1726,18 +1762,22 @@ export function App() {
 
                         {((m.metadata?.materializedDocuments && m.metadata.materializedDocuments.length > 0) || m.metadata?.materializedDocument) && (
                           <div className="mt-2 flex flex-wrap gap-1.5">
-                            {(m.metadata.materializedDocuments ?? [m.metadata.materializedDocument!]).map((docLink) => (
-                              <button
-                                key={docLink.documentId}
-                                type="button"
-                                onClick={() => handleOpenDocument(docLink.documentId)}
-                                className="inline-flex items-center gap-1 rounded border border-indigo-700/60 bg-indigo-950/70 px-2 py-0.5 text-xs font-medium text-indigo-300 hover:bg-indigo-900 hover:text-white transition-colors"
-                                title={`Open materialized document: ${docLink.path}`}
-                              >
-                                <FileText className="h-3 w-3" />
-                                <span>📄 {docLink.path}</span>
-                              </button>
-                            ))}
+                            {(m.metadata.materializedDocuments ?? [m.metadata.materializedDocument!]).map((docLink) => {
+                              const liveDoc = documents.find((d) => d.id === docLink.documentId);
+                              const displayPath = liveDoc ? liveDoc.path : docLink.path;
+                              return (
+                                <button
+                                  key={docLink.documentId}
+                                  type="button"
+                                  onClick={() => handleOpenDocument(docLink.documentId)}
+                                  className="inline-flex items-center gap-1 rounded border border-indigo-700/60 bg-indigo-950/70 px-2 py-0.5 text-xs font-medium text-indigo-300 hover:bg-indigo-900 hover:text-white transition-colors"
+                                  title={`Open materialized document: ${displayPath}`}
+                                >
+                                  <FileText className="h-3 w-3" />
+                                  <span>📄 {displayPath}</span>
+                                </button>
+                              );
+                            })}
                           </div>
                         )}
 

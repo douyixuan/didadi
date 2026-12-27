@@ -758,6 +758,25 @@ export const guestApi = {
       committedAt: now,
       contentSnapshot: rec.content,
     });
+
+    // Update message backlinks referencing this document
+    const newTitle = trimmedPath.replace(/\.md$/, '').split('/').pop() ?? trimmedPath;
+    for (const msg of state.messages) {
+      if (msg.workspaceId !== wsId) continue;
+      if (msg.metadata?.materializedDocument && msg.metadata.materializedDocument.documentId === docId) {
+        msg.metadata.materializedDocument = {
+          ...msg.metadata.materializedDocument,
+          path: trimmedPath,
+          title: newTitle,
+        };
+      }
+      if (msg.metadata?.materializedDocuments) {
+        msg.metadata.materializedDocuments = msg.metadata.materializedDocuments.map((d) =>
+          d.documentId === docId ? { ...d, path: trimmedPath, title: newTitle } : d,
+        );
+      }
+    }
+
     saveState(state);
     emit({ type: 'document.updated', workspaceId: wsId, document: rec.summary });
     return { document: { ...rec.summary, content: rec.content } satisfies DocumentSnapshot };

@@ -1017,6 +1017,7 @@ describe('Didadi v1 end-to-end vertical slice', () => {
         sourceMessageId: string | null;
         content: string;
         headCommit: string;
+        headBlob: string;
       };
     }>(`/api/v1/workspaces/${wsId}/documents/from-messages`, {
       method: 'POST',
@@ -1071,6 +1072,30 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     expect(retryRes.status).toBe(201);
     expect(retryRes.data.document.id).toBe(createRes.data.document.id);
     expect(retryRes.data.document.headCommit).toBe(createRes.data.document.headCommit);
+
+    // Verify moving document updates message backlinks to new path (closes #162)
+    const moveRes = await api<{ document: { path: string } }>(
+      `/api/v1/workspaces/${wsId}/documents/${createRes.data.document.id}/move`,
+      {
+        method: 'POST',
+        token,
+        body: {
+          newPath: 'rfcs/renamed-rfc.md',
+          baseBlob: createRes.data.document.headBlob,
+          operationId: 'op-move-1',
+        },
+      },
+    );
+    expect(moveRes.status).toBe(200);
+
+    const msgsAfterMove = await api<{ messages: Array<{ id: string; metadata: any }> }>(
+      `/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`,
+      { token },
+    );
+    const msg1AfterMove = msgsAfterMove.data.messages.find((m) => m.id === m1.data.message.id);
+    expect(msg1AfterMove?.metadata?.materializedDocument?.path).toBe('rfcs/renamed-rfc.md');
+    expect(msg1AfterMove?.metadata?.materializedDocument?.title).toBe('renamed-rfc');
+    expect(msg1AfterMove?.metadata?.materializedDocuments?.[0]?.path).toBe('rfcs/renamed-rfc.md');
 
     // Verify rejection of invalid message IDs
     const badRes = await api(
