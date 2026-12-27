@@ -116,6 +116,25 @@ export const MaterializedDocumentLinkSchema = z.object({
 });
 export type MaterializedDocumentLink = z.infer<typeof MaterializedDocumentLinkSchema>;
 
+export const AttachmentSchema = z.object({
+  id: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  uploadedBy: z.string().uuid(),
+  filename: z.string().trim().min(1).max(255),
+  contentType: z.string().trim().min(1).max(128),
+  byteSize: z.number().int().nonnegative().max(5 * 1024 * 1024),
+  sha256: z.string().length(64),
+  createdAt: z.string().datetime(),
+});
+export type Attachment = z.infer<typeof AttachmentSchema>;
+
+export const UploadAttachmentInputSchema = z.object({
+  filename: z.string().trim().min(1).max(255),
+  contentType: z.string().trim().min(1).max(128).default('application/octet-stream'),
+  contentBase64: z.string().min(1),
+});
+export type UploadAttachmentInput = z.infer<typeof UploadAttachmentInputSchema>;
+
 export const MessageMetadataSchema = z.object({
   documentReceipt: z
     .object({
@@ -129,6 +148,7 @@ export const MessageMetadataSchema = z.object({
   proposalId: z.string().uuid().optional(),
   materializedDocument: MaterializedDocumentLinkSchema.optional(),
   materializedDocuments: z.array(MaterializedDocumentLinkSchema).optional(),
+  attachments: z.array(AttachmentSchema).optional(),
 });
 export type MessageMetadata = z.infer<typeof MessageMetadataSchema>;
 
@@ -137,6 +157,7 @@ export const SendMessageInputSchema = z.object({
   threadRootId: z.string().uuid().nullable().optional(),
   replyToMessageId: z.string().uuid().nullable().optional(),
   mentions: z.array(z.string().uuid()).default([]),
+  attachments: z.array(AttachmentSchema).optional(),
   idempotencyKey: z.string().min(1).max(128).optional(),
 });
 export type SendMessageInput = z.infer<typeof SendMessageInputSchema>;

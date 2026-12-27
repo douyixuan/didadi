@@ -1,5 +1,6 @@
 import type {
   Agent,
+  Attachment,
   DocumentComment,
   DocumentProposal,
   DocumentRevision,
@@ -142,7 +143,11 @@ export const api = {
     roomId: string,
     body: string,
     mentions: string[] = [],
-    options?: { threadRootId?: string | null; replyToMessageId?: string | null },
+    options?: {
+      threadRootId?: string | null;
+      replyToMessageId?: string | null;
+      attachments?: Attachment[];
+    },
   ) =>
     isGuestMode()
       ? guestApi.sendMessage(wsId, roomId, body, mentions, options)
@@ -155,9 +160,28 @@ export const api = {
               mentions,
               ...(options?.threadRootId ? { threadRootId: options.threadRootId } : {}),
               ...(options?.replyToMessageId ? { replyToMessageId: options.replyToMessageId } : {}),
+              ...(options?.attachments ? { attachments: options.attachments } : {}),
             },
           },
         ),
+
+  uploadAttachment: (
+    wsId: string,
+    filename: string,
+    contentType: string,
+    contentBase64: string,
+  ) =>
+    isGuestMode()
+      ? guestApi.uploadAttachment(wsId, filename, contentType, contentBase64)
+      : req<{ attachment: Attachment }>(`/api/v1/workspaces/${wsId}/attachments`, {
+          method: 'POST',
+          body: { filename, contentType, contentBase64 },
+        }),
+
+  getAttachment: (wsId: string, attachmentId: string) =>
+    isGuestMode()
+      ? guestApi.getAttachment(wsId, attachmentId)
+      : req<Blob>(`/api/v1/workspaces/${wsId}/attachments/${attachmentId}`),
 
   markRoomRead: (wsId: string, roomId: string, messageId?: string) =>
     isGuestMode()

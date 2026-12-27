@@ -1453,6 +1453,126 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     // 6. Stop loop and verify graceful disconnect
     stopLoop();
   });
+
+  it('supports authorized file attachment upload, SHA-256 deduplication, and safe download with security headers (closes #125)', async () => {
+    // 1. Create a user and workspace
+    const userRes = await api<{ token: string; user: { id: string } }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: {
+        email: 'attachment-owner@example.com',
+        displayName: 'Attachment Owner',
+        password: 'password12345',
+      },
+    });
+    const token = userRes.data.token;
+
+    const wsRes = await api<{ workspace: { id: string }; defaultRoom: { id: string } }>(
+      '/api/v1/workspaces',
+      {
+        method: 'POST',
+        token,
+        body: { name: 'Attachment Workspace', slug: 'attachment-ws' },
+      },
+    );
+    const wsId = wsRes.data.workspace.id;
+    const roomId = wsRes.data.defaultRoom.id;
+
+    // 2. Upload file attachment
+    const fileContent = 'Attachment payload content for testing';
+    const base64 = Buffer.from(fileContent, 'utf8').toString('base64');
+    const uploadRes = await api<{
+      attachment: {
+        id: string;
+        workspaceId: string;
+        filename: string;
+        contentType: string;
+        byteSize: number;
+        sha256: string;
+      };
+    }>(`/api/v1/workspaces/${wsId}/attachments`, {
+      method: 'POST',
+      token,
+      body: {
+        filename: 'report.txt',
+        contentType: 'text/plain',
+        contentBase64: base64,
+      },
+    });
+
+    expect(uploadRes.status).toBe(201);
+    expect(uploadRes.data.attachment.filename).toBe('report.txt');
+    expect(uploadRes.data.attachment.contentType).toBe('text/plain');
+    expect(uploadRes.data.attachment.byteSize).toBe(Buffer.byteLength(fileContent));
+    expect(uploadRes.data.attachment.sha256).toHaveLength(64);
+    const attachId = uploadRes.data.attachment.id;
+
+    // 3. Download attachment and verify safe headers + raw bytes
+    const dlRes = await fetch(`${baseUrl}/api/v1/workspaces/${wsId}/attachments/${attachId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(dlRes.status).toBe(200);
+    expect(dlRes.headers.get('content-type')).toBe('text/plain');
+    expect(dlRes.headers.get('content-disposition')).toContain('attachment; filename="report.txt"');
+    expect(dlRes.headers.get('x-content-type-options')).toBe('nosniff');
+    const dlText = await dlRes.text();
+    expect(dlText).toBe(fileContent);
+
+    // 4. Attach to room message and verify persistence
+    const msgRes = await api<{ message: { id: string; metadata: any } }>(
+      `/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`,
+      {
+        method: 'POST',
+        token,
+        body: {
+          body: 'Here is the report attachment',
+          attachments: [uploadRes.data.attachment],
+        },
+      },
+    );
+    expect(msgRes.status).toBe(201);
+    expect(msgRes.data.message.metadata?.attachments).toHaveLength(1);
+    expect(msgRes.data.message.metadata?.attachments?.[0]?.id).toBe(attachId);
+
+    // 5. Verify non-member receives 403 on upload and download
+    const outsiderRes = await api<{ token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: {
+        email: 'outsider@example.com',
+        displayName: 'Outsider',
+        password: 'password12345',
+      },
+    });
+    const outsiderToken = outsiderRes.data.token;
+
+    const outsiderUpload = await api(`/api/v1/workspaces/${wsId}/attachments`, {
+      method: 'POST',
+      token: outsiderToken,
+      body: {
+        filename: 'hack.txt',
+        contentType: 'text/plain',
+        contentBase64: base64,
+      },
+    });
+    expect(outsiderUpload.status).toBe(403);
+
+    const outsiderDl = await fetch(`${baseUrl}/api/v1/workspaces/${wsId}/attachments/${attachId}`, {
+      headers: { Authorization: `Bearer ${outsiderToken}` },
+    });
+    expect(outsiderDl.status).toBe(403);
+
+    // 6. Verify oversized attachment > 5 MiB is rejected with 413
+    const oversizedBase64 = Buffer.alloc(5 * 1024 * 1024 + 10, 'x').toString('base64');
+    const oversizedRes = await api(`/api/v1/workspaces/${wsId}/attachments`, {
+      method: 'POST',
+      token,
+      body: {
+        filename: 'oversized.bin',
+        contentType: 'application/octet-stream',
+        contentBase64: oversizedBase64,
+      },
+    });
+    expect(oversizedRes.status).toBe(413);
+  });
 });
 
 

@@ -24,6 +24,7 @@ import {
   SearchQuerySchema,
   SendMessageInputSchema,
   UpdateDocumentCommentInputSchema,
+  UploadAttachmentInputSchema,
   WorkspaceRoleSchema,
 } from '@didadi/protocol';
 import type { ServerConfig } from './config.js';
@@ -277,6 +278,53 @@ export async function createServer(config: ServerConfig): Promise<{
     async (req) => {
       const user = service.authenticateUser(bearerToken(req));
       return { unread: service.getWorkspaceUnreadSummaries(user, req.params.workspaceId) };
+    },
+  );
+
+  // --- Attachments ---
+
+  app.post<{ Params: { workspaceId: string } }>(
+    '/api/v1/workspaces/:workspaceId/attachments',
+    { bodyLimit: 10 * 1024 * 1024 },
+    async (req, reply) => {
+      const user = service.authenticateUser(bearerToken(req));
+      const input = parseBody(UploadAttachmentInputSchema, req.body);
+      const buffer = Buffer.from(input.contentBase64, 'base64');
+      if (buffer.length > 5 * 1024 * 1024) {
+        return reply.status(413).send({
+          statusCode: 413,
+          code: 'ATTACHMENT_TOO_LARGE',
+          error: 'Payload Too Large',
+          message: 'Attachment exceeds maximum allowed size of 5 MiB.',
+        });
+      }
+      const attachment = service.uploadAttachment(
+        user,
+        req.params.workspaceId,
+        input.filename,
+        input.contentType,
+        buffer,
+      );
+      return reply.status(201).send({ attachment });
+    },
+  );
+
+  app.get<{ Params: { workspaceId: string; attachmentId: string } }>(
+    '/api/v1/workspaces/:workspaceId/attachments/:attachmentId',
+    async (req, reply) => {
+      const user = service.authenticateUser(bearerToken(req));
+      const { attachment, buffer } = service.getAttachment(
+        user,
+        req.params.workspaceId,
+        req.params.attachmentId,
+      );
+      const safeFilename = attachment.filename.replace(/["\r\n]/g, '_');
+      return reply
+        .header('Content-Type', attachment.contentType)
+        .header('Content-Disposition', `attachment; filename="${safeFilename}"`)
+        .header('X-Content-Type-Options', 'nosniff')
+        .header('Content-Length', attachment.byteSize)
+        .send(buffer);
     },
   );
 
