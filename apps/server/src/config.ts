@@ -1,6 +1,8 @@
 import { resolve } from 'node:path';
 import { z } from 'zod';
 
+import type { DidadiStore } from './store/types.js';
+
 const EnvSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   HOST: z.string().default('0.0.0.0'),
@@ -22,6 +24,7 @@ export type ServerConfig = {
   host: string;
   nodeEnv: 'development' | 'test' | 'production';
   databaseUrl?: string;
+  store?: DidadiStore;
   dataDir: string;
   corsOrigin: string;
   maxBodySize?: number;

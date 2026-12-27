@@ -31,6 +31,9 @@ import type { ServerConfig } from './config.js';
 import { AppError } from './errors.js';
 import { RealtimeHub } from './realtime/hub.js';
 import { DidadiService } from './services/didadi-service.js';
+import { DidadiStore, MemoryStore, PostgresStore } from './store/index.js';
+import { runMigrations } from './db/migrate.js';
+
 
 function bearerToken(req: FastifyRequest): string | undefined {
   const header = req.headers.authorization;
@@ -46,13 +49,27 @@ export async function createServer(config: ServerConfig): Promise<{
   app: FastifyInstance;
   service: DidadiService;
   hub: RealtimeHub;
+  store: DidadiStore;
 }> {
   const app = Fastify({
     logger: config.nodeEnv !== 'test',
     bodyLimit: config.maxBodySize ?? 1048576,
   });
+  let store: DidadiStore;
+  if (config.store) {
+    store = config.store;
+  } else if (config.databaseUrl) {
+    await runMigrations({ connectionString: config.databaseUrl });
+    store = new PostgresStore(config.databaseUrl);
+  } else {
+    store = new MemoryStore();
+  }
   const hub = new RealtimeHub();
-  const service = new DidadiService({ dataDir: config.dataDir, hub });
+  const service = new DidadiService({ dataDir: config.dataDir, hub, store });
+
+  app.addHook('onClose', async () => {
+    await store.close();
+  });
 
   // HTTP security headers per SECURITY.md
   app.addHook('onSend', async (_req, reply) => {
@@ -156,52 +173,52 @@ export async function createServer(config: ServerConfig): Promise<{
   app.post('/api/v1/auth/register', async (req, reply) => {
     if (!enforceAuthRateLimit(req, reply)) return;
     const input = parseBody(RegisterInputSchema, req.body);
-    return reply.status(201).send(service.register(input));
+    return reply.status(201).send(await service.register(input));
   });
 
   app.post('/api/v1/auth/login', async (req, reply) => {
     if (!enforceAuthRateLimit(req, reply)) return;
     const input = parseBody(LoginInputSchema, req.body);
-    return service.login(input);
+    return await service.login(input);
   });
 
   app.post('/api/v1/auth/logout', async (req) => {
     const token = bearerToken(req);
-    if (token) service.logout(token);
+    if (token) await service.logout(token);
     return { ok: true };
   });
 
   app.get('/api/v1/auth/me', async (req) => {
-    const user = service.authenticateUser(bearerToken(req));
+    const user = await service.authenticateUser(bearerToken(req));
     return { user };
   });
 
   // --- Workspaces & Members ---
 
   app.post('/api/v1/workspaces', async (req, reply) => {
-    const user = service.authenticateUser(bearerToken(req));
+    const user = await service.authenticateUser(bearerToken(req));
     const input = parseBody(CreateWorkspaceInputSchema, req.body);
     const created = await service.createWorkspace(user, input);
     return reply.status(201).send(created);
   });
 
   app.get('/api/v1/workspaces', async (req) => {
-    const user = service.authenticateUser(bearerToken(req));
-    return { workspaces: service.listWorkspaces(user) };
+    const user = await service.authenticateUser(bearerToken(req));
+    return { workspaces: await service.listWorkspaces(user) };
   });
 
   app.get<{ Params: { workspaceId: string } }>('/api/v1/workspaces/:workspaceId/members', async (req) => {
-    const user = service.authenticateUser(bearerToken(req));
-    return { members: service.listMembers(user, req.params.workspaceId) };
+    const user = await service.authenticateUser(bearerToken(req));
+    return { members: await service.listMembers(user, req.params.workspaceId) };
   });
 
   app.post<{ Params: { workspaceId: string } }>('/api/v1/workspaces/:workspaceId/members', async (req, reply) => {
-    const user = service.authenticateUser(bearerToken(req));
+    const user = await service.authenticateUser(bearerToken(req));
     const body = parseBody(
       z.object({ email: z.string().email(), role: WorkspaceRoleSchema.default('member') }),
       req.body,
     );
-    const member = service.addHumanMember(user, req.params.workspaceId, body.email, body.role);
+    const member = await service.addHumanMember(user, req.params.workspaceId, body.email, body.role);
     return reply.status(201).send({ member });
   });
 
@@ -211,22 +228,22 @@ export async function createServer(config: ServerConfig): Promise<{
     Params: { workspaceId: string };
     Querystring: { q?: string; scope?: string; limit?: string | number };
   }>('/api/v1/workspaces/:workspaceId/search', async (req) => {
-    const user = service.authenticateUser(bearerToken(req));
+    const user = await service.authenticateUser(bearerToken(req));
     const query = parseBody(SearchQuerySchema, req.query);
-    return service.search(user, req.params.workspaceId, query);
+    return await service.search(user, req.params.workspaceId, query);
   });
 
   // --- Rooms & Messages ---
 
   app.get<{ Params: { workspaceId: string } }>('/api/v1/workspaces/:workspaceId/rooms', async (req) => {
-    const user = service.authenticateUser(bearerToken(req));
-    return { rooms: service.listRooms(user, req.params.workspaceId) };
+    const user = await service.authenticateUser(bearerToken(req));
+    return { rooms: await service.listRooms(user, req.params.workspaceId) };
   });
 
   app.post<{ Params: { workspaceId: string } }>('/api/v1/workspaces/:workspaceId/rooms', async (req, reply) => {
-    const user = service.authenticateUser(bearerToken(req));
+    const user = await service.authenticateUser(bearerToken(req));
     const input = parseBody(CreateRoomInputSchema, req.body);
-    const room = service.createRoom(user, req.params.workspaceId, input);
+    const room = await service.createRoom(user, req.params.workspaceId, input);
     return reply.status(201).send({ room });
   });
 
@@ -234,9 +251,9 @@ export async function createServer(config: ServerConfig): Promise<{
     Params: { workspaceId: string; roomId: string };
     Querystring: { threadRootId?: string };
   }>('/api/v1/workspaces/:workspaceId/rooms/:roomId/messages', async (req) => {
-    const user = service.authenticateUser(bearerToken(req));
+    const user = await service.authenticateUser(bearerToken(req));
     return {
-      messages: service.listMessages(
+      messages: await service.listMessages(
         user,
         req.params.workspaceId,
         req.params.roomId,
@@ -248,9 +265,9 @@ export async function createServer(config: ServerConfig): Promise<{
   app.post<{ Params: { workspaceId: string; roomId: string } }>(
     '/api/v1/workspaces/:workspaceId/rooms/:roomId/messages',
     async (req, reply) => {
-      const user = service.authenticateUser(bearerToken(req));
+      const user = await service.authenticateUser(bearerToken(req));
       const input = parseBody(SendMessageInputSchema, req.body);
-      const result = service.sendMessage(user, req.params.workspaceId, req.params.roomId, input);
+      const result = await service.sendMessage(user, req.params.workspaceId, req.params.roomId, input);
       return reply.status(201).send(result);
     },
   );
@@ -258,9 +275,9 @@ export async function createServer(config: ServerConfig): Promise<{
   app.post<{ Params: { workspaceId: string; roomId: string } }>(
     '/api/v1/workspaces/:workspaceId/rooms/:roomId/read',
     async (req, reply) => {
-      const user = service.authenticateUser(bearerToken(req));
+      const user = await service.authenticateUser(bearerToken(req));
       const input = req.body ? parseBody(MarkRoomReadInputSchema, req.body) : {};
-      const marker = service.markRoomRead(user, req.params.workspaceId, req.params.roomId, input.messageId);
+      const marker = await service.markRoomRead(user, req.params.workspaceId, req.params.roomId, input.messageId);
       return reply.status(200).send({ marker });
     },
   );
@@ -268,16 +285,16 @@ export async function createServer(config: ServerConfig): Promise<{
   app.get<{ Params: { workspaceId: string; roomId: string } }>(
     '/api/v1/workspaces/:workspaceId/rooms/:roomId/unread',
     async (req) => {
-      const user = service.authenticateUser(bearerToken(req));
-      return service.getRoomUnread(user, req.params.workspaceId, req.params.roomId);
+      const user = await service.authenticateUser(bearerToken(req));
+      return await service.getRoomUnread(user, req.params.workspaceId, req.params.roomId);
     },
   );
 
   app.get<{ Params: { workspaceId: string } }>(
     '/api/v1/workspaces/:workspaceId/unread',
     async (req) => {
-      const user = service.authenticateUser(bearerToken(req));
-      return { unread: service.getWorkspaceUnreadSummaries(user, req.params.workspaceId) };
+      const user = await service.authenticateUser(bearerToken(req));
+      return { unread: await service.getWorkspaceUnreadSummaries(user, req.params.workspaceId) };
     },
   );
 
@@ -287,7 +304,7 @@ export async function createServer(config: ServerConfig): Promise<{
     '/api/v1/workspaces/:workspaceId/attachments',
     { bodyLimit: 10 * 1024 * 1024 },
     async (req, reply) => {
-      const user = service.authenticateUser(bearerToken(req));
+      const user = await service.authenticateUser(bearerToken(req));
       const input = parseBody(UploadAttachmentInputSchema, req.body);
       const buffer = Buffer.from(input.contentBase64, 'base64');
       if (buffer.length > 5 * 1024 * 1024) {
@@ -298,7 +315,7 @@ export async function createServer(config: ServerConfig): Promise<{
           message: 'Attachment exceeds maximum allowed size of 5 MiB.',
         });
       }
-      const attachment = service.uploadAttachment(
+      const attachment = await service.uploadAttachment(
         user,
         req.params.workspaceId,
         input.filename,
@@ -312,8 +329,8 @@ export async function createServer(config: ServerConfig): Promise<{
   app.get<{ Params: { workspaceId: string; attachmentId: string } }>(
     '/api/v1/workspaces/:workspaceId/attachments/:attachmentId',
     async (req, reply) => {
-      const user = service.authenticateUser(bearerToken(req));
-      const { attachment, buffer } = service.getAttachment(
+      const user = await service.authenticateUser(bearerToken(req));
+      const { attachment, buffer } = await service.getAttachment(
         user,
         req.params.workspaceId,
         req.params.attachmentId,
@@ -331,12 +348,12 @@ export async function createServer(config: ServerConfig): Promise<{
   // --- Documents ---
 
   app.get<{ Params: { workspaceId: string } }>('/api/v1/workspaces/:workspaceId/documents', async (req) => {
-    const user = service.authenticateUser(bearerToken(req));
-    return { documents: service.listDocuments(user, req.params.workspaceId) };
+    const user = await service.authenticateUser(bearerToken(req));
+    return { documents: await service.listDocuments(user, req.params.workspaceId) };
   });
 
   app.post<{ Params: { workspaceId: string } }>('/api/v1/workspaces/:workspaceId/documents', async (req, reply) => {
-    const user = service.authenticateUser(bearerToken(req));
+    const user = await service.authenticateUser(bearerToken(req));
     const input = parseBody(CreateDocumentInputSchema, req.body);
     const document = await service.createDocument(user, req.params.workspaceId, input);
     return reply.status(201).send({ document });
@@ -345,7 +362,7 @@ export async function createServer(config: ServerConfig): Promise<{
   app.post<{ Params: { workspaceId: string } }>(
     '/api/v1/workspaces/:workspaceId/documents/from-messages',
     async (req, reply) => {
-      const user = service.authenticateUser(bearerToken(req));
+      const user = await service.authenticateUser(bearerToken(req));
       const input = parseBody(CreateDocumentFromMessagesInputSchema, req.body);
       const document = await service.createDocumentFromMessages(user, req.params.workspaceId, input);
       return reply.status(201).send({ document });
@@ -356,7 +373,7 @@ export async function createServer(config: ServerConfig): Promise<{
     Params: { workspaceId: string; documentId: string };
     Querystring: { commit?: string };
   }>('/api/v1/workspaces/:workspaceId/documents/:documentId', async (req) => {
-    const user = service.authenticateUser(bearerToken(req));
+    const user = await service.authenticateUser(bearerToken(req));
     const document = await service.readDocument(
       user,
       req.params.workspaceId,
@@ -369,7 +386,7 @@ export async function createServer(config: ServerConfig): Promise<{
   app.put<{ Params: { workspaceId: string; documentId: string } }>(
     '/api/v1/workspaces/:workspaceId/documents/:documentId',
     async (req) => {
-      const user = service.authenticateUser(bearerToken(req));
+      const user = await service.authenticateUser(bearerToken(req));
       const input = parseBody(SaveDocumentInputSchema, req.body);
       const document = await service.saveDocument(
         user,
@@ -384,7 +401,7 @@ export async function createServer(config: ServerConfig): Promise<{
   app.post<{ Params: { workspaceId: string; documentId: string } }>(
     '/api/v1/workspaces/:workspaceId/documents/:documentId/move',
     async (req) => {
-      const user = service.authenticateUser(bearerToken(req));
+      const user = await service.authenticateUser(bearerToken(req));
       const input = parseBody(MoveDocumentInputSchema, req.body);
       const document = await service.moveDocument(
         user,
@@ -399,7 +416,7 @@ export async function createServer(config: ServerConfig): Promise<{
   app.get<{ Params: { workspaceId: string; documentId: string } }>(
     '/api/v1/workspaces/:workspaceId/documents/:documentId/history',
     async (req) => {
-      const user = service.authenticateUser(bearerToken(req));
+      const user = await service.authenticateUser(bearerToken(req));
       const revisions = await service.documentHistory(
         user,
         req.params.workspaceId,
@@ -414,9 +431,9 @@ export async function createServer(config: ServerConfig): Promise<{
   app.get<{ Params: { workspaceId: string; documentId: string } }>(
     '/api/v1/workspaces/:workspaceId/documents/:documentId/comments',
     async (req) => {
-      const user = service.authenticateUser(bearerToken(req));
+      const user = await service.authenticateUser(bearerToken(req));
       return {
-        comments: service.listDocumentComments(
+        comments: await service.listDocumentComments(
           user,
           req.params.workspaceId,
           req.params.documentId,
@@ -428,7 +445,7 @@ export async function createServer(config: ServerConfig): Promise<{
   app.post<{ Params: { workspaceId: string; documentId: string } }>(
     '/api/v1/workspaces/:workspaceId/documents/:documentId/comments',
     async (req, reply) => {
-      const user = service.authenticateUser(bearerToken(req));
+      const user = await service.authenticateUser(bearerToken(req));
       const input = parseBody(CreateDocumentCommentInputSchema, req.body);
       const result = await service.createDocumentComment(
         user,
@@ -443,9 +460,9 @@ export async function createServer(config: ServerConfig): Promise<{
   app.patch<{ Params: { workspaceId: string; documentId: string; commentId: string } }>(
     '/api/v1/workspaces/:workspaceId/documents/:documentId/comments/:commentId',
     async (req) => {
-      const user = service.authenticateUser(bearerToken(req));
+      const user = await service.authenticateUser(bearerToken(req));
       const input = parseBody(UpdateDocumentCommentInputSchema, req.body);
-      const comment = service.updateDocumentComment(
+      const comment = await service.updateDocumentComment(
         user,
         req.params.workspaceId,
         req.params.documentId,
@@ -462,14 +479,14 @@ export async function createServer(config: ServerConfig): Promise<{
     Params: { workspaceId: string };
     Querystring: { documentId?: string };
   }>('/api/v1/workspaces/:workspaceId/proposals', async (req) => {
-    const user = service.authenticateUser(bearerToken(req));
+    const user = await service.authenticateUser(bearerToken(req));
     return {
-      proposals: service.listProposals(user, req.params.workspaceId, req.query.documentId),
+      proposals: await service.listProposals(user, req.params.workspaceId, req.query.documentId),
     };
   });
 
   app.post<{ Params: { workspaceId: string } }>('/api/v1/workspaces/:workspaceId/proposals', async (req, reply) => {
-    const user = service.authenticateUser(bearerToken(req));
+    const user = await service.authenticateUser(bearerToken(req));
     const input = parseBody(CreateProposalInputSchema, req.body);
     const proposal = await service.createProposalAsHuman(user, req.params.workspaceId, input);
     return reply.status(201).send({ proposal });
@@ -478,75 +495,75 @@ export async function createServer(config: ServerConfig): Promise<{
   app.post<{ Params: { workspaceId: string; proposalId: string } }>(
     '/api/v1/workspaces/:workspaceId/proposals/:proposalId/accept',
     async (req) => {
-      const user = service.authenticateUser(bearerToken(req));
-      return service.acceptProposal(user, req.params.workspaceId, req.params.proposalId);
+      const user = await service.authenticateUser(bearerToken(req));
+      return await service.acceptProposal(user, req.params.workspaceId, req.params.proposalId);
     },
   );
 
   app.post<{ Params: { workspaceId: string; proposalId: string } }>(
     '/api/v1/workspaces/:workspaceId/proposals/:proposalId/reject',
     async (req) => {
-      const user = service.authenticateUser(bearerToken(req));
-      return { proposal: service.rejectProposal(user, req.params.workspaceId, req.params.proposalId) };
+      const user = await service.authenticateUser(bearerToken(req));
+      return { proposal: await service.rejectProposal(user, req.params.workspaceId, req.params.proposalId) };
     },
   );
 
   // --- Agents, Grants, Tasks & Audit ---
 
   app.get<{ Params: { workspaceId: string } }>('/api/v1/workspaces/:workspaceId/agents', async (req) => {
-    const user = service.authenticateUser(bearerToken(req));
-    return { agents: service.listAgents(user, req.params.workspaceId) };
+    const user = await service.authenticateUser(bearerToken(req));
+    return { agents: await service.listAgents(user, req.params.workspaceId) };
   });
 
   app.post<{ Params: { workspaceId: string } }>('/api/v1/workspaces/:workspaceId/agents', async (req, reply) => {
-    const user = service.authenticateUser(bearerToken(req));
+    const user = await service.authenticateUser(bearerToken(req));
     const input = parseBody(RegisterAgentInputSchema, req.body);
-    return reply.status(201).send(service.registerAgent(user, req.params.workspaceId, input));
+    return reply.status(201).send(await service.registerAgent(user, req.params.workspaceId, input));
   });
 
   app.delete<{ Params: { workspaceId: string; agentId: string } }>(
     '/api/v1/workspaces/:workspaceId/agents/:agentId',
     async (req) => {
-      const user = service.authenticateUser(bearerToken(req));
-      return { agent: service.revokeAgent(user, req.params.workspaceId, req.params.agentId) };
+      const user = await service.authenticateUser(bearerToken(req));
+      return { agent: await service.revokeAgent(user, req.params.workspaceId, req.params.agentId) };
     },
   );
 
   app.get<{ Params: { workspaceId: string } }>('/api/v1/workspaces/:workspaceId/grants', async (req) => {
-    const user = service.authenticateUser(bearerToken(req));
-    return { grants: service.listGrants(user, req.params.workspaceId) };
+    const user = await service.authenticateUser(bearerToken(req));
+    return { grants: await service.listGrants(user, req.params.workspaceId) };
   });
 
   app.post<{ Params: { workspaceId: string } }>('/api/v1/workspaces/:workspaceId/grants', async (req, reply) => {
-    const user = service.authenticateUser(bearerToken(req));
+    const user = await service.authenticateUser(bearerToken(req));
     const input = parseBody(CreateGrantInputSchema, req.body);
-    return reply.status(201).send({ grant: service.createGrant(user, req.params.workspaceId, input) });
+    return reply.status(201).send({ grant: await service.createGrant(user, req.params.workspaceId, input) });
   });
 
   app.delete<{ Params: { workspaceId: string; grantId: string } }>(
     '/api/v1/workspaces/:workspaceId/grants/:grantId',
     async (req) => {
-      const user = service.authenticateUser(bearerToken(req));
-      return { grant: service.revokeGrant(user, req.params.workspaceId, req.params.grantId) };
+      const user = await service.authenticateUser(bearerToken(req));
+      return { grant: await service.revokeGrant(user, req.params.workspaceId, req.params.grantId) };
     },
   );
 
   app.get<{ Params: { workspaceId: string } }>('/api/v1/workspaces/:workspaceId/tasks', async (req) => {
-    const user = service.authenticateUser(bearerToken(req));
-    return { tasks: service.listTasks(user, req.params.workspaceId) };
+    const user = await service.authenticateUser(bearerToken(req));
+    return { tasks: await service.listTasks(user, req.params.workspaceId) };
   });
 
   app.post<{ Params: { workspaceId: string; taskId: string } }>(
     '/api/v1/workspaces/:workspaceId/tasks/:taskId/cancel',
     async (req) => {
-      const user = service.authenticateUser(bearerToken(req));
-      return { task: service.cancelTask(user, req.params.workspaceId, req.params.taskId) };
+      const user = await service.authenticateUser(bearerToken(req));
+      return { task: await service.cancelTask(user, req.params.workspaceId, req.params.taskId) };
     },
   );
 
   app.get<{ Params: { workspaceId: string } }>('/api/v1/workspaces/:workspaceId/audit', async (req) => {
-    const user = service.authenticateUser(bearerToken(req));
-    return { events: service.listAuditEvents(user, req.params.workspaceId) };
+    const user = await service.authenticateUser(bearerToken(req));
+    return { events: await service.listAuditEvents(user, req.params.workspaceId) };
   });
 
   // --- External Git Repositories ---
@@ -554,17 +571,17 @@ export async function createServer(config: ServerConfig): Promise<{
   app.get<{ Params: { workspaceId: string } }>(
     '/api/v1/workspaces/:workspaceId/repos',
     async (req) => {
-      const user = service.authenticateUser(bearerToken(req));
-      return { repos: service.listGitRepoBindings(user, req.params.workspaceId) };
+      const user = await service.authenticateUser(bearerToken(req));
+      return { repos: await service.listGitRepoBindings(user, req.params.workspaceId) };
     },
   );
 
   app.post<{ Params: { workspaceId: string } }>(
     '/api/v1/workspaces/:workspaceId/repos',
     async (req, reply) => {
-      const user = service.authenticateUser(bearerToken(req));
+      const user = await service.authenticateUser(bearerToken(req));
       const input = parseBody(CreateGitRepoBindingSchema, req.body);
-      const repo = service.createGitRepoBinding(user, req.params.workspaceId, input);
+      const repo = await service.createGitRepoBinding(user, req.params.workspaceId, input);
       return reply.status(201).send({ repo });
     },
   );
@@ -575,7 +592,7 @@ export async function createServer(config: ServerConfig): Promise<{
   }>(
     '/api/v1/workspaces/:workspaceId/repos/:repoId/cite',
     async (req) => {
-      const user = service.authenticateUser(bearerToken(req));
+      const user = await service.authenticateUser(bearerToken(req));
       const input = parseBody(ResolveCitationInputSchema, req.query);
       const citation = await service.resolveCodeCitation(
         user,
@@ -589,90 +606,90 @@ export async function createServer(config: ServerConfig): Promise<{
 
   // --- External Agent Runtime Gateway ---
 
-  app.get('/api/v1/agent/me', async (req) => service.authenticateAgent(bearerToken(req)));
+  app.get('/api/v1/agent/me', async (req) => await service.authenticateAgent(bearerToken(req)));
 
   app.post('/api/v1/agent/heartbeat', async (req) => {
-    const agent = service.authenticateAgent(bearerToken(req));
-    return service.agentHeartbeat(agent);
+    const agent = await service.authenticateAgent(bearerToken(req));
+    return await service.agentHeartbeat(agent);
   });
 
   app.post('/api/v1/agent/tasks/claim', async (req) => {
-    const agent = service.authenticateAgent(bearerToken(req));
-    return { claimed: service.claimTask(agent) };
+    const agent = await service.authenticateAgent(bearerToken(req));
+    return { claimed: await service.claimTask(agent) };
   });
 
   app.post<{ Params: { taskId: string } }>('/api/v1/agent/tasks/:taskId/progress', async (req) => {
-    const agent = service.authenticateAgent(bearerToken(req));
+    const agent = await service.authenticateAgent(bearerToken(req));
     const input = parseBody(ReportTaskProgressInputSchema, req.body);
-    return service.reportTaskProgress(agent, req.params.taskId, input);
+    return await service.reportTaskProgress(agent, req.params.taskId, input);
   });
 
   app.post<{ Params: { taskId: string } }>('/api/v1/agent/tasks/:taskId/complete', async (req) => {
-    const agent = service.authenticateAgent(bearerToken(req));
+    const agent = await service.authenticateAgent(bearerToken(req));
     const input = parseBody(CompleteTaskInputSchema, req.body);
-    return service.completeTask(agent, req.params.taskId, input);
+    return await service.completeTask(agent, req.params.taskId, input);
   });
 
   app.post<{ Params: { taskId: string } }>('/api/v1/agent/tasks/:taskId/fail', async (req) => {
-    const agent = service.authenticateAgent(bearerToken(req));
+    const agent = await service.authenticateAgent(bearerToken(req));
     const input = parseBody(FailTaskInputSchema, req.body);
-    return service.failTask(agent, req.params.taskId, input);
+    return await service.failTask(agent, req.params.taskId, input);
   });
 
   app.get<{ Params: { documentId: string } }>('/api/v1/agent/documents/:documentId', async (req) => {
-    const agent = service.authenticateAgent(bearerToken(req));
-    return service.readDocumentAsAgent(agent, req.params.documentId);
+    const agent = await service.authenticateAgent(bearerToken(req));
+    return await service.readDocumentAsAgent(agent, req.params.documentId);
   });
 
   app.get('/api/v1/agent/repos', async (req) => {
-    const agent = service.authenticateAgent(bearerToken(req));
-    return { repos: service.listGitRepoBindingsAsAgent(agent) };
+    const agent = await service.authenticateAgent(bearerToken(req));
+    return { repos: await service.listGitRepoBindingsAsAgent(agent) };
   });
 
   app.get<{ Params: { repoId: string } }>('/api/v1/agent/repos/:repoId', async (req) => {
-    const agent = service.authenticateAgent(bearerToken(req));
-    return { repo: service.getGitRepoBindingAsAgent(agent, req.params.repoId) };
+    const agent = await service.authenticateAgent(bearerToken(req));
+    return { repo: await service.getGitRepoBindingAsAgent(agent, req.params.repoId) };
   });
 
   app.get<{ Params: { repoId: string }; Querystring: { path?: string; commit?: string } }>(
     '/api/v1/agent/repos/:repoId/file',
     async (req) => {
-      const agent = service.authenticateAgent(bearerToken(req));
+      const agent = await service.authenticateAgent(bearerToken(req));
       const path = req.query.path ?? '';
-      return service.readRepoFileAsAgent(agent, req.params.repoId, path, req.query.commit);
+      return await service.readRepoFileAsAgent(agent, req.params.repoId, path, req.query.commit);
     },
   );
 
   app.get('/api/v1/agent/rooms', async (req) => {
-    const agent = service.authenticateAgent(bearerToken(req));
-    return { rooms: service.listRoomsAsAgent(agent) };
+    const agent = await service.authenticateAgent(bearerToken(req));
+    return { rooms: await service.listRoomsAsAgent(agent) };
   });
 
   app.get<{ Params: { roomId: string }; Querystring: { limit?: string } }>(
     '/api/v1/agent/rooms/:roomId/messages',
     async (req) => {
-      const agent = service.authenticateAgent(bearerToken(req));
+      const agent = await service.authenticateAgent(bearerToken(req));
       const limit = req.query.limit ? Number.parseInt(req.query.limit, 10) : 50;
-      return { messages: service.listRoomMessagesAsAgent(agent, req.params.roomId, limit) };
+      return { messages: await service.listRoomMessagesAsAgent(agent, req.params.roomId, limit) };
     },
   );
 
   app.post<{ Params: { roomId: string } }>(
     '/api/v1/agent/rooms/:roomId/messages',
     async (req, reply) => {
-      const agent = service.authenticateAgent(bearerToken(req));
+      const agent = await service.authenticateAgent(bearerToken(req));
       const input = parseBody(SendMessageInputSchema, req.body);
-      const message = service.postMessageAsAgent(agent, req.params.roomId, input);
+      const message = await service.postMessageAsAgent(agent, req.params.roomId, input);
       return reply.status(201).send({ message });
     },
   );
 
   app.get<{ Querystring: { status?: string } }>('/api/v1/agent/tasks', async (req) => {
-    const agent = service.authenticateAgent(bearerToken(req));
-    return { tasks: service.listTasksAsAgent(agent, req.query.status) };
+    const agent = await service.authenticateAgent(bearerToken(req));
+    return { tasks: await service.listTasksAsAgent(agent, req.query.status) };
   });
   app.post('/api/v1/agent/proposals', async (req, reply) => {
-    const agent = service.authenticateAgent(bearerToken(req));
+    const agent = await service.authenticateAgent(bearerToken(req));
     const input = parseBody(CreateProposalInputSchema, req.body);
     const proposal = await service.createProposalAsAgent(agent, input);
     return reply.status(201).send(proposal);
@@ -681,7 +698,7 @@ export async function createServer(config: ServerConfig): Promise<{
   app.post<{ Params: { documentId: string } }>(
     '/api/v1/agent/documents/:documentId/comments',
     async (req, reply) => {
-      const agent = service.authenticateAgent(bearerToken(req));
+      const agent = await service.authenticateAgent(bearerToken(req));
       const input = parseBody(CreateDocumentCommentInputSchema, req.body);
       const comment = await service.createDocumentCommentAsAgent(agent, req.params.documentId, input);
       return reply.status(201).send(comment);
@@ -693,16 +710,16 @@ export async function createServer(config: ServerConfig): Promise<{
   app.get<{ Querystring: { workspaceId?: string; token?: string } }>(
     '/ws',
     { websocket: true },
-    (socket, req) => {
+    async (socket, req) => {
       const workspaceId = req.query.workspaceId;
       const token = req.query.token ?? bearerToken(req);
       try {
-        const user = service.authenticateUser(token);
+        const user = await service.authenticateUser(token);
         if (!workspaceId) {
           socket.close(1008, 'workspaceId required');
           return;
         }
-        service.listRooms(user, workspaceId);
+        await service.listRooms(user, workspaceId);
         const unsubscribe = hub.subscribe(workspaceId, socket);
         socket.on('close', unsubscribe);
       } catch {
@@ -716,7 +733,7 @@ export async function createServer(config: ServerConfig): Promise<{
   app.get(
     '/api/v1/agent/ws',
     { websocket: true },
-    (socket, req) => {
+    async (socket, req) => {
       // Must authenticate strictly via Authorization: Bearer header, never token query
       const token = bearerToken(req);
       if (!token) {
@@ -724,19 +741,19 @@ export async function createServer(config: ServerConfig): Promise<{
         return;
       }
       try {
-        const agent = service.authenticateAgent(token);
-        service.agentHeartbeat(agent);
+        const agent = await service.authenticateAgent(token);
+        await service.agentHeartbeat(agent);
         const unsubscribe = hub.subscribeAgent(agent.id, socket);
 
         socket.on('close', () => {
           unsubscribe();
         });
 
-        socket.on('message', (raw: unknown) => {
+        socket.on('message', async (raw: unknown) => {
           try {
             const data = JSON.parse(String(raw));
             if (data.type === 'ping' || data.type === 'heartbeat') {
-              service.agentHeartbeat(agent);
+              await service.agentHeartbeat(agent);
               socket.send(JSON.stringify({ type: 'pong' }));
             }
           } catch {
@@ -749,5 +766,5 @@ export async function createServer(config: ServerConfig): Promise<{
     },
   );
 
-  return { app, service, hub };
+  return { app, service, hub, store };
 }

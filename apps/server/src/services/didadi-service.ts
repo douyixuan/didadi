@@ -62,49 +62,18 @@ import type {
 import { generateToken, hashPassword, hashToken, verifyPassword } from '../crypto.js';
 import { AppError } from '../errors.js';
 import { RealtimeHub } from '../realtime/hub.js';
-
-interface UserRecord extends User {
-  passwordHash: string;
-}
-
-interface SessionRecord {
-  id: string;
-  userId: string;
-  tokenHash: string;
-  expiresAt: string;
-  revokedAt: string | null;
-}
-
-interface AgentRecord extends Agent {
-  tokenHash: string;
-}
-
-interface MemberRecord {
-  id: string;
-  workspaceId: string;
-  kind: MemberKind;
-  userId: string | null;
-  agentId: string | null;
-  role: WorkspaceRole;
-  joinedAt: string;
-}
-
-interface TaskRecord extends Task {
-  leaseTokenHash: string | null;
-  leaseExpiresAt: string | null;
-}
-
-interface DocumentOperationRecord {
-  documentId: string;
-  commitSha: string;
-  blobSha: string;
-  content: string;
-  merged: boolean;
-}
-
-interface GitRepoBindingRecord extends Omit<GitRepoBinding, 'hasSecret'> {
-  tokenHash?: string;
-}
+import type {
+  AgentRecord,
+  DidadiStore,
+  DocumentOperationRecord,
+  GitRepoBindingRecord,
+  MemberRecord,
+  RoomReadMarkerRecord,
+  SessionRecord,
+  TaskRecord,
+  UserRecord,
+} from '../store/index.js';
+import { MemoryStore } from '../store/index.js';
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const AGENT_ONLINE_TTL_MS = 45_000;
@@ -113,6 +82,7 @@ const TASK_LEASE_MS = 60_000;
 export interface DidadiServiceOptions {
   dataDir: string;
   hub: RealtimeHub;
+  store?: DidadiStore;
 }
 
 /**
@@ -121,45 +91,27 @@ export interface DidadiServiceOptions {
  * - Hashed credentials (scrypt passwords, SHA-256 session & agent tokens)
  * - Server-enforced workspace RBAC and scoped Agent Grants
  * - Durable leased Tasks, Proposals, and append-only Audit Log
+ * - Pluggable persistence via DidadiStore (MemoryStore / PostgresStore)
  */
 export class DidadiService {
   private readonly dataDir: string;
   private readonly hub: RealtimeHub;
-
-  private readonly users = new Map<string, UserRecord>();
-  private readonly usersByEmail = new Map<string, string>();
-  private readonly sessionsByHash = new Map<string, SessionRecord>();
-  private readonly workspaces = new Map<string, Workspace>();
-  private readonly workspacesBySlug = new Map<string, string>();
-  private readonly members = new Map<string, MemberRecord>();
-  private readonly rooms = new Map<string, Room>();
-  private readonly messages = new Map<string, Message>();
-  private readonly messageIdempotency = new Map<string, string>();
-  private readonly roomReadMarkers = new Map<string, { lastReadMessageId: string | null; updatedAt: string }>();
-  private readonly documents = new Map<string, DocumentSummary>();
-  private readonly documentOps = new Map<string, DocumentOperationRecord>();
-  private readonly proposals = new Map<string, DocumentProposal>();
-  private readonly comments = new Map<string, DocumentComment>();
-  private readonly agents = new Map<string, AgentRecord>();
-  private readonly agentsByTokenHash = new Map<string, string>();
-  private readonly grants = new Map<string, Grant>();
-  private readonly tasks = new Map<string, TaskRecord>();
-  private readonly auditEvents: AuditEvent[] = [];
+  private readonly store: DidadiStore;
   private readonly gitStores = new Map<string, GitDocumentStore>();
-  private readonly gitRepoBindings = new Map<string, GitRepoBindingRecord>();
-  private readonly attachments = new Map<string, Attachment>();
 
   constructor(options: DidadiServiceOptions) {
     this.dataDir = options.dataDir;
     this.hub = options.hub;
+    this.store = options.store ?? new MemoryStore();
     mkdirSync(join(this.dataDir, 'attachments'), { recursive: true });
   }
 
   // --- Auth ---
 
-  register(input: RegisterInput): { user: User; token: string } {
+  async register(input: RegisterInput): Promise<{ user: User; token: string }> {
     const email = input.email.trim().toLowerCase();
-    if (this.usersByEmail.has(email)) {
+    const existing = await this.store.getUserByEmail(email);
+    if (existing) {
       throw new AppError(409, 'EMAIL_EXISTS', 'An account with this email already exists.');
     }
     const user: UserRecord = {
@@ -169,45 +121,42 @@ export class DidadiService {
       passwordHash: hashPassword(input.password),
       createdAt: new Date().toISOString(),
     };
-    this.users.set(user.id, user);
-    this.usersByEmail.set(email, user.id);
-    const token = this.createSession(user.id);
+    await this.store.createUser(user);
+    const token = await this.createSession(user.id);
     return { user: this.toPublicUser(user), token };
   }
 
-  login(input: LoginInput): { user: User; token: string } {
+  async login(input: LoginInput): Promise<{ user: User; token: string }> {
     const email = input.email.trim().toLowerCase();
-    const userId = this.usersByEmail.get(email);
-    const user = userId ? this.users.get(userId) : undefined;
+    const user = await this.store.getUserByEmail(email);
     if (!user || !verifyPassword(input.password, user.passwordHash)) {
       throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid email or password.');
     }
-    const token = this.createSession(user.id);
+    const token = await this.createSession(user.id);
     return { user: this.toPublicUser(user), token };
   }
 
-  logout(token: string): void {
-    const session = this.sessionsByHash.get(hashToken(token));
+  async logout(token: string): Promise<void> {
+    const session = await this.store.getSessionByTokenHash(hashToken(token));
     if (session) {
-      session.revokedAt = new Date().toISOString();
+      await this.store.revokeSession(session.id);
     }
   }
 
-  authenticateUser(token: string | undefined): User {
+  async authenticateUser(token: string | undefined): Promise<User> {
     if (!token) throw new AppError(401, 'UNAUTHORIZED', 'Authentication required.');
-    const session = this.sessionsByHash.get(hashToken(token));
+    const session = await this.store.getSessionByTokenHash(hashToken(token));
     if (!session || session.revokedAt || new Date(session.expiresAt).getTime() <= Date.now()) {
       throw new AppError(401, 'SESSION_INVALID', 'Session is expired or invalid.');
     }
-    const user = this.users.get(session.userId);
+    const user = await this.store.getUser(session.userId);
     if (!user) throw new AppError(401, 'UNAUTHORIZED', 'User not found.');
     return this.toPublicUser(user);
   }
 
-  authenticateAgent(token: string | undefined): Agent {
+  async authenticateAgent(token: string | undefined): Promise<Agent> {
     if (!token) throw new AppError(401, 'AGENT_UNAUTHORIZED', 'Agent token required.');
-    const agentId = this.agentsByTokenHash.get(hashToken(token));
-    const agent = agentId ? this.agents.get(agentId) : undefined;
+    const agent = await this.store.getAgentByTokenHash(hashToken(token));
     if (!agent || agent.revokedAt) {
       throw new AppError(401, 'AGENT_UNAUTHORIZED', 'Agent token is invalid or revoked.');
     }
@@ -217,7 +166,8 @@ export class DidadiService {
   // --- Workspaces & Members ---
 
   async createWorkspace(user: User, input: CreateWorkspaceInput): Promise<{ workspace: Workspace; defaultRoom: Room }> {
-    if (this.workspacesBySlug.has(input.slug)) {
+    const existing = await this.store.getWorkspaceBySlug(input.slug);
+    if (existing) {
       throw new AppError(409, 'SLUG_EXISTS', `Workspace slug "${input.slug}" is already taken.`);
     }
     const now = new Date().toISOString();
@@ -227,10 +177,9 @@ export class DidadiService {
       slug: input.slug,
       createdAt: now,
     };
-    this.workspaces.set(workspace.id, workspace);
-    this.workspacesBySlug.set(workspace.slug, workspace.id);
+    await this.store.createWorkspace(workspace);
 
-    this.addMemberRecord({
+    await this.addMemberRecord({
       id: randomUUID(),
       workspaceId: workspace.id,
       kind: 'human',
@@ -240,117 +189,128 @@ export class DidadiService {
       joinedAt: now,
     });
 
-    // Initialize workspace bare Git repository
+    const defaultRoom: Room = {
+      id: randomUUID(),
+      workspaceId: workspace.id,
+      name: 'general',
+      kind: 'channel',
+      topic: 'General discussion',
+      createdAt: now,
+    };
+    await this.store.createRoom(defaultRoom);
+
+    // Initialize bare git repository for document content
     const git = this.getGitStore(workspace.id);
     await git.init();
 
-    const defaultRoom = this.createRoom(user, workspace.id, {
-      name: 'general',
-      kind: 'channel',
-      topic: 'Workspace discussion and Git receipts',
-    });
-
-    this.recordAudit(workspace.id, 'human', user.id, 'workspace.create', 'workspace', workspace.id, {
+    await this.recordAudit(workspace.id, 'human', user.id, 'workspace.create', 'workspace', workspace.id, {
+      name: workspace.name,
       slug: workspace.slug,
     });
 
     return { workspace, defaultRoom };
   }
 
-  listWorkspaces(user: User): Workspace[] {
-    const ids = new Set<string>();
-    for (const m of this.members.values()) {
-      if (m.kind === 'human' && m.userId === user.id) {
-        ids.add(m.workspaceId);
-      }
-    }
-    return [...ids]
-      .map((id) => this.workspaces.get(id))
-      .filter((w): w is Workspace => Boolean(w));
+  async listWorkspaces(user: User): Promise<Workspace[]> {
+    return this.store.listWorkspacesForUser(user.id);
   }
 
-  addHumanMember(actor: User, workspaceId: string, email: string, role: WorkspaceRole = 'member'): WorkspaceMember {
-    this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
-    const targetId = this.usersByEmail.get(email.trim().toLowerCase());
-    const targetUser = targetId ? this.users.get(targetId) : undefined;
+  async addHumanMember(
+    actor: User,
+    workspaceId: string,
+    email: string,
+    role: WorkspaceRole = 'member',
+  ): Promise<WorkspaceMember> {
+    await this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
+    const targetUser = await this.store.getUserByEmail(email.trim().toLowerCase());
     if (!targetUser) {
-      throw new AppError(404, 'USER_NOT_FOUND', `No user registered with email ${email}`);
+      throw new AppError(404, 'USER_NOT_FOUND', 'No user exists with that email address.');
     }
-    const existing = this.findHumanMember(targetUser.id, workspaceId);
+    const existing = await this.findHumanMember(targetUser.id, workspaceId);
     if (existing) {
-      return this.toPublicMember(existing);
+      throw new AppError(409, 'MEMBER_EXISTS', 'User is already a member of this workspace.');
     }
-    const record: MemberRecord = {
+    const now = new Date().toISOString();
+    const member: MemberRecord = {
       id: randomUUID(),
       workspaceId,
       kind: 'human',
       userId: targetUser.id,
       agentId: null,
       role,
-      joinedAt: new Date().toISOString(),
+      joinedAt: now,
     };
-    this.addMemberRecord(record);
-    this.recordAudit(workspaceId, 'human', actor.id, 'member.add', 'user', targetUser.id, { role });
-    return this.toPublicMember(record);
+    await this.addMemberRecord(member);
+    await this.recordAudit(workspaceId, 'human', actor.id, 'member.add', 'member', member.id, {
+      userId: targetUser.id,
+      role,
+    });
+    return this.toPublicMember(member);
   }
 
-  listMembers(actor: User, workspaceId: string): WorkspaceMember[] {
-    this.requireHumanMember(actor.id, workspaceId);
-    return [...this.members.values()]
-      .filter((m) => m.workspaceId === workspaceId)
-      .map((m) => this.toPublicMember(m));
+  async listMembers(actor: User, workspaceId: string): Promise<WorkspaceMember[]> {
+    await this.requireHumanMember(actor.id, workspaceId);
+    const members = await this.store.listMembers(workspaceId);
+    return Promise.all(members.map((m) => this.toPublicMember(m)));
   }
 
   // --- Rooms & Messages ---
 
-  createRoom(actor: User, workspaceId: string, input: CreateRoomInput): Room {
-    this.requireHumanMember(actor.id, workspaceId);
+  async createRoom(actor: User, workspaceId: string, input: CreateRoomInput): Promise<Room> {
+    await this.requireRole(actor.id, workspaceId, ['owner', 'admin', 'member']);
     const room: Room = {
       id: randomUUID(),
       workspaceId,
-      name: input.name,
+      name: input.name.trim().toLowerCase(),
       kind: input.kind,
       topic: input.topic ?? null,
       createdAt: new Date().toISOString(),
     };
-    this.rooms.set(room.id, room);
+    await this.store.createRoom(room);
+    await this.recordAudit(workspaceId, 'human', actor.id, 'room.create', 'room', room.id, {
+      name: room.name,
+      kind: room.kind,
+    });
     return room;
   }
 
-  listRooms(actor: User, workspaceId: string): Room[] {
-    this.requireHumanMember(actor.id, workspaceId);
-    return [...this.rooms.values()].filter((r) => r.workspaceId === workspaceId);
+  async listRooms(actor: User, workspaceId: string): Promise<Room[]> {
+    await this.requireHumanMember(actor.id, workspaceId);
+    return this.store.listRooms(workspaceId);
   }
 
-  sendMessage(actor: User, workspaceId: string, roomId: string, input: SendMessageInput): {
+  async sendMessage(
+    actor: User,
+    workspaceId: string,
+    roomId: string,
+    input: SendMessageInput,
+  ): Promise<{
     message: Message;
     createdTasks: Task[];
-  } {
-    this.requireHumanMember(actor.id, workspaceId);
-    const room = this.requireRoom(workspaceId, roomId);
+  }> {
+    await this.requireHumanMember(actor.id, workspaceId);
+    const room = await this.requireRoom(workspaceId, roomId);
 
     if (input.idempotencyKey) {
-      const existingId = this.messageIdempotency.get(`${room.id}:${input.idempotencyKey}`);
-      if (existingId) {
-        const existing = this.messages.get(existingId);
-        if (existing) {
-          const existingTasks = [...this.tasks.values()]
-            .filter((t) => t.sourceMessageId === existing.id)
-            .map((t) => this.toPublicTask(t));
-          return { message: existing, createdTasks: existingTasks };
-        }
+      const existing = await this.store.getMessageByIdempotencyKey(room.id, input.idempotencyKey);
+      if (existing) {
+        const tasks = await this.store.listTasks(workspaceId);
+        const existingTasks = tasks
+          .filter((t) => t.sourceMessageId === existing.id)
+          .map((t) => this.toPublicTask(t));
+        return { message: existing, createdTasks: existingTasks };
       }
     }
 
     if (input.replyToMessageId) {
-      const quoted = this.messages.get(input.replyToMessageId);
+      const quoted = await this.store.getMessage(input.replyToMessageId);
       if (!quoted || quoted.workspaceId !== workspaceId || quoted.roomId !== room.id) {
         throw new AppError(404, 'MESSAGE_NOT_FOUND', 'Quoted message not found in this room.');
       }
     }
 
     if (input.threadRootId) {
-      const threadRoot = this.messages.get(input.threadRootId);
+      const threadRoot = await this.store.getMessage(input.threadRootId);
       if (!threadRoot || threadRoot.workspaceId !== workspaceId || threadRoot.roomId !== room.id) {
         throw new AppError(404, 'THREAD_NOT_FOUND', 'Thread root message not found in this room.');
       }
@@ -370,17 +330,14 @@ export class DidadiService {
       metadata: input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : null,
       createdAt: new Date().toISOString(),
     };
-    this.messages.set(message.id, message);
-    if (input.idempotencyKey) {
-      this.messageIdempotency.set(`${room.id}:${input.idempotencyKey}`, message.id);
-    }
+    await this.store.createMessage(message, input.idempotencyKey);
 
     this.hub.publish({ type: 'message.created', workspaceId, message });
 
     // Create durable tasks for any mentioned active Agents in this workspace
     const createdTasks: Task[] = [];
     for (const mentionedId of new Set(input.mentions)) {
-      const agent = this.agents.get(mentionedId);
+      const agent = await this.store.getAgent(mentionedId);
       if (!agent || agent.workspaceId !== workspaceId || agent.revokedAt) continue;
       const now = new Date().toISOString();
       const task: TaskRecord = {
@@ -404,12 +361,12 @@ export class DidadiService {
         createdAt: now,
         updatedAt: now,
       };
-      this.tasks.set(task.id, task);
+      await this.store.createTask(task);
       const pub = this.toPublicTask(task);
       createdTasks.push(pub);
       this.hub.publish({ type: 'task.updated', workspaceId, task: pub });
       this.hub.notifyAgentTask(agent.id, pub);
-      this.recordAudit(workspaceId, 'human', actor.id, 'task.create', 'task', task.id, {
+      await this.recordAudit(workspaceId, 'human', actor.id, 'task.create', 'task', task.id, {
         agentId: agent.id,
         roomId: room.id,
         sourceMessageId: message.id,
@@ -419,73 +376,65 @@ export class DidadiService {
     return { message, createdTasks };
   }
 
-  listMessages(actor: User, workspaceId: string, roomId: string, threadRootId?: string): Message[] {
-    this.requireHumanMember(actor.id, workspaceId);
-    this.requireRoom(workspaceId, roomId);
-    return [...this.messages.values()]
-      .filter((m) => {
-        if (m.roomId !== roomId) return false;
-        if (threadRootId) {
-          return m.id === threadRootId || m.threadRootId === threadRootId;
-        }
-        return m.threadRootId === null;
-      })
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  async listMessages(actor: User, workspaceId: string, roomId: string, threadRootId?: string): Promise<Message[]> {
+    await this.requireHumanMember(actor.id, workspaceId);
+    await this.requireRoom(workspaceId, roomId);
+    return this.store.listMessages(workspaceId, roomId, threadRootId ?? null);
   }
 
-  markRoomRead(actor: User, workspaceId: string, roomId: string, messageId?: string): RoomReadMarker {
-    this.requireHumanMember(actor.id, workspaceId);
-    this.requireRoom(workspaceId, roomId);
+  async markRoomRead(actor: User, workspaceId: string, roomId: string, messageId?: string): Promise<RoomReadMarker> {
+    await this.requireHumanMember(actor.id, workspaceId);
+    await this.requireRoom(workspaceId, roomId);
 
     let targetMessageId: string | null = null;
     if (messageId) {
-      const msg = this.messages.get(messageId);
+      const msg = await this.store.getMessage(messageId);
       if (!msg || msg.workspaceId !== workspaceId || msg.roomId !== roomId) {
         throw new AppError(404, 'NOT_FOUND', 'Message not found in this room');
       }
       targetMessageId = messageId;
     } else {
-      // Find latest message in the room
-      const latestMsg = [...this.messages.values()]
-        .filter((m) => m.workspaceId === workspaceId && m.roomId === roomId)
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+      const roomMsgs = await this.store.listMessages(workspaceId, roomId, null);
+      const latestMsg = roomMsgs[roomMsgs.length - 1];
       targetMessageId = latestMsg ? latestMsg.id : null;
     }
 
-    const key = `${workspaceId}:${roomId}:${actor.id}`;
-    const now = new Date().toISOString();
-    this.roomReadMarkers.set(key, {
+    const updatedAt = new Date().toISOString();
+    const markerRecord: RoomReadMarkerRecord = {
+      workspaceId,
+      roomId,
+      userId: actor.id,
       lastReadMessageId: targetMessageId,
-      updatedAt: now,
-    });
+      updatedAt,
+    };
+    await this.store.upsertRoomReadMarker(markerRecord);
 
-    const { unreadCount } = this.getRoomUnread(actor, workspaceId, roomId);
+    const summary = await this.getRoomUnread(actor, workspaceId, roomId);
 
     return {
       workspaceId,
       roomId,
       userId: actor.id,
       lastReadMessageId: targetMessageId,
-      unreadCount,
-      updatedAt: now,
+      unreadCount: summary.unreadCount,
+      updatedAt,
     };
   }
 
-  getRoomUnread(actor: User, workspaceId: string, roomId: string): RoomUnreadSummary {
-    this.requireHumanMember(actor.id, workspaceId);
-    this.requireRoom(workspaceId, roomId);
+  async getRoomUnread(actor: User, workspaceId: string, roomId: string): Promise<RoomUnreadSummary> {
+    await this.requireHumanMember(actor.id, workspaceId);
+    await this.requireRoom(workspaceId, roomId);
 
-    const key = `${workspaceId}:${roomId}:${actor.id}`;
-    const marker = this.roomReadMarkers.get(key);
-    const roomMsgs = [...this.messages.values()]
-      .filter((m) => m.workspaceId === workspaceId && m.roomId === roomId)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    const marker = await this.store.getRoomReadMarker(workspaceId, roomId, actor.id);
+    const roomMsgs = (await this.store.listMessages(workspaceId, roomId, null)).sort((a, b) =>
+      a.createdAt.localeCompare(b.createdAt),
+    );
 
     let unreadCount = 0;
     if (!marker || !marker.lastReadMessageId) {
       unreadCount = roomMsgs.filter((m) => m.senderId !== actor.id).length;
     } else {
-      const readMsg = this.messages.get(marker.lastReadMessageId);
+      const readMsg = await this.store.getMessage(marker.lastReadMessageId);
       if (readMsg) {
         unreadCount = roomMsgs.filter(
           (m) => m.createdAt > readMsg.createdAt && m.senderId !== actor.id,
@@ -502,66 +451,75 @@ export class DidadiService {
     };
   }
 
-  getWorkspaceUnreadSummaries(actor: User, workspaceId: string): RoomUnreadSummary[] {
-    this.requireHumanMember(actor.id, workspaceId);
-    const workspaceRooms = [...this.rooms.values()].filter((r) => r.workspaceId === workspaceId);
-    return workspaceRooms.map((r) => this.getRoomUnread(actor, workspaceId, r.id));
+  async getWorkspaceUnreadSummaries(actor: User, workspaceId: string): Promise<RoomUnreadSummary[]> {
+    await this.requireHumanMember(actor.id, workspaceId);
+    const workspaceRooms = await this.store.listRooms(workspaceId);
+    return Promise.all(workspaceRooms.map((r) => this.getRoomUnread(actor, workspaceId, r.id)));
   }
 
-  // --- Documents (Git-canonical + DB stable ID index) ---
+  // --- Documents (Git-backed Markdown) ---
 
   async createDocument(
     actor: User,
     workspaceId: string,
     input: CreateDocumentInput,
   ): Promise<DocumentSnapshot> {
-    this.requireWriter(actor.id, workspaceId);
+    await this.requireWriter(actor.id, workspaceId);
+
     const opKey = `${workspaceId}:${input.operationId}`;
-    const existingOp = this.documentOps.get(opKey);
+    const existingOp = await this.store.getDocumentOp(workspaceId, opKey);
     if (existingOp) {
       return this.readDocument(actor, workspaceId, existingOp.documentId);
     }
 
+    const existingPath = await this.store.getDocumentByPath(workspaceId, input.path);
+    if (existingPath) {
+      throw new AppError(409, 'PATH_EXISTS', `A document already exists at path "${input.path}".`);
+    }
+
     const git = this.getGitStore(workspaceId);
-    const written = await this.wrapGitError(() =>
+    const author = { name: actor.displayName, email: actor.email || `${actor.id}@didadi.local` };
+    const receipt = await this.wrapGitError(() =>
       git.write({
         path: input.path,
         content: input.content,
         baseBlob: null,
-        author: { name: actor.displayName, email: `${actor.id}@didadi.local` },
+        author,
         subject: `Create ${input.path}`,
       }),
     );
 
+    const now = new Date().toISOString();
     const doc: DocumentSummary = {
       id: randomUUID(),
       workspaceId,
       roomId: input.roomId ?? null,
-      path: written.path,
-      headCommit: written.commitSha,
-      headBlob: written.blobSha,
+      path: receipt.path,
+      headCommit: receipt.commitSha,
+      headBlob: receipt.blobSha,
       sourceMessageId: input.sourceMessageId ?? null,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
     };
-    this.documents.set(doc.id, doc);
-    this.documentOps.set(opKey, {
+    await this.store.createDocument(doc);
+    await this.store.saveDocumentOp(workspaceId, opKey, {
       documentId: doc.id,
-      commitSha: written.commitSha,
-      blobSha: written.blobSha,
-      content: written.content,
+      commitSha: receipt.commitSha,
+      blobSha: receipt.blobSha,
+      content: receipt.content,
       merged: false,
     });
 
     this.hub.publish({ type: 'document.updated', workspaceId, document: doc });
-    if (doc.roomId) {
-      this.postDocumentReceipt(workspaceId, doc.roomId, actor.id, actor.displayName, 'human', doc, 'Created');
-    }
-    this.recordAudit(workspaceId, 'human', actor.id, 'document.create', 'document', doc.id, {
+    await this.recordAudit(workspaceId, 'human', actor.id, 'document.create', 'document', doc.id, {
       path: doc.path,
       commitSha: doc.headCommit,
     });
 
-    return { ...doc, content: written.content };
+    if (input.roomId) {
+      await this.postDocumentReceipt(workspaceId, input.roomId, actor.id, actor.displayName, 'human', doc, 'Created document');
+    }
+
+    return { ...doc, content: receipt.content };
   }
 
   async createDocumentFromMessages(
@@ -569,41 +527,35 @@ export class DidadiService {
     workspaceId: string,
     input: CreateDocumentFromMessagesInput,
   ): Promise<DocumentSnapshot> {
-    this.requireWriter(actor.id, workspaceId);
-    const room = this.rooms.get(input.roomId);
+    await this.requireWriter(actor.id, workspaceId);
+    const room = await this.store.getRoom(input.roomId);
     if (!room || room.workspaceId !== workspaceId) {
-      throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found in this workspace');
+      throw new AppError(404, 'ROOM_NOT_FOUND', 'Source room not found in workspace.');
     }
 
     const opKey = `${workspaceId}:${input.operationId}`;
-    const existingOp = this.documentOps.get(opKey);
+    const existingOp = await this.store.getDocumentOp(workspaceId, opKey);
     if (existingOp) {
       return this.readDocument(actor, workspaceId, existingOp.documentId);
     }
 
-    // Canonical message validation: fetch from server storage, ensure each belongs to the room and workspace
-    const selectedMessages: Message[] = [];
+    const msgs: Message[] = [];
     for (const msgId of input.messageIds) {
-      const msg = this.messages.get(msgId);
-      if (!msg || msg.workspaceId !== workspaceId || msg.roomId !== input.roomId) {
-        throw new AppError(
-          400,
-          'INVALID_MESSAGES',
-          `Message ${msgId} does not exist or does not belong to room #${room.name}`,
-        );
+      const msg = await this.store.getMessage(msgId);
+      if (!msg || msg.workspaceId !== workspaceId || msg.roomId !== room.id) {
+        throw new AppError(400, 'INVALID_MESSAGES', `Message ${msgId} not found in room.`);
       }
-      selectedMessages.push(msg);
+      msgs.push(msg);
     }
-
     // Sort by createdAt ascending for deterministic narrative order
-    selectedMessages.sort(
+    msgs.sort(
       (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
     );
 
     const docTitle = input.path.replace(/\.md$/, '').split('/').pop() ?? input.path;
     const formattedDate = new Date().toISOString().split('T')[0];
 
-    const messageLines = selectedMessages.map((m) => {
+    const messageLines = msgs.map((m) => {
       const shortId = m.id.slice(0, 8);
       return `### ${m.senderName} (${m.createdAt})\n\n*Source: message [${shortId}](message:${m.id}) in #${room.name}*\n\n${m.body}`;
     });
@@ -619,38 +571,36 @@ export class DidadiService {
       ``,
     ].join('\n');
 
-    const firstMsgId = selectedMessages[0]?.id;
-
-    const doc = await this.createDocument(actor, workspaceId, {
+    const created = await this.createDocument(actor, workspaceId, {
       path: input.path,
       content,
-      roomId: input.roomId,
-      sourceMessageId: firstMsgId,
+      roomId: room.id,
+      sourceMessageId: msgs[0]?.id ?? null,
       operationId: input.operationId,
     });
 
-    const docEntry = { documentId: doc.id, path: doc.path, title: docTitle };
-    for (const msg of selectedMessages) {
+    // Materialize bidirectional links into source messages
+    const docEntry = { documentId: created.id, path: created.path, title: docTitle };
+    for (const msg of msgs) {
       const existingDocs = msg.metadata?.materializedDocuments ?? [];
-      const updatedDocs = existingDocs.some((d) => d.documentId === doc.id)
+      const updatedDocs = existingDocs.some((d) => d.documentId === created.id)
         ? existingDocs
         : [...existingDocs, docEntry];
-      msg.metadata = {
-        ...msg.metadata,
-        materializedDocument: docEntry,
-        materializedDocuments: updatedDocs,
-      };
-      this.messages.set(msg.id, msg);
+      await this.store.updateMessage(msg.id, {
+        metadata: {
+          ...msg.metadata,
+          materializedDocument: docEntry,
+          materializedDocuments: updatedDocs,
+        },
+      });
     }
 
-    return doc;
+    return created;
   }
 
-  listDocuments(actor: User, workspaceId: string): DocumentSummary[] {
-    this.requireHumanMember(actor.id, workspaceId);
-    return [...this.documents.values()]
-      .filter((d) => d.workspaceId === workspaceId)
-      .sort((a, b) => a.path.localeCompare(b.path));
+  async listDocuments(actor: User, workspaceId: string): Promise<DocumentSummary[]> {
+    await this.requireHumanMember(actor.id, workspaceId);
+    return this.store.listDocuments(workspaceId);
   }
 
   async readDocument(
@@ -659,8 +609,8 @@ export class DidadiService {
     documentId: string,
     commitSha?: string,
   ): Promise<DocumentSnapshot> {
-    this.requireHumanMember(actor.id, workspaceId);
-    const doc = this.requireDocument(workspaceId, documentId);
+    await this.requireHumanMember(actor.id, workspaceId);
+    const doc = await this.requireDocument(workspaceId, documentId);
     const git = this.getGitStore(workspaceId);
     const snap = await this.wrapGitError(async () => {
       try {
@@ -691,11 +641,12 @@ export class DidadiService {
     documentId: string,
     input: SaveDocumentInput,
   ): Promise<DocumentSnapshot & { merged: boolean }> {
-    this.requireWriter(actor.id, workspaceId);
-    const doc = this.requireDocument(workspaceId, documentId);
+    await this.requireWriter(actor.id, workspaceId);
+    const doc = await this.requireDocument(workspaceId, documentId);
+
     const opKey = `${workspaceId}:${input.operationId}`;
-    const existingOp = this.documentOps.get(opKey);
-    if (existingOp && existingOp.documentId === doc.id) {
+    const existingOp = await this.store.getDocumentOp(workspaceId, opKey);
+    if (existingOp) {
       return {
         ...doc,
         headCommit: existingOp.commitSha,
@@ -706,47 +657,53 @@ export class DidadiService {
     }
 
     const git = this.getGitStore(workspaceId);
-    const written = await this.wrapGitError(() =>
+    const author = { name: actor.displayName, email: actor.email || `${actor.id}@didadi.local` };
+    const receipt = await this.wrapGitError(() =>
       git.write({
         path: doc.path,
         content: input.content,
         baseBlob: input.baseBlob,
-        author: { name: actor.displayName, email: `${actor.id}@didadi.local` },
-        subject: input.message?.trim() || `Update ${doc.path}`,
+        author,
+        subject: input.message ?? `Update ${doc.path}`,
         mergeNonOverlapping: true,
       }),
     );
 
+    const now = new Date().toISOString();
     const updated: DocumentSummary = {
       ...doc,
-      headCommit: written.commitSha,
-      headBlob: written.blobSha,
-      updatedAt: new Date().toISOString(),
+      headCommit: receipt.commitSha,
+      headBlob: receipt.blobSha,
+      updatedAt: now,
     };
-    this.documents.set(updated.id, updated);
-    this.documentOps.set(opKey, {
-      documentId: updated.id,
-      commitSha: written.commitSha,
-      blobSha: written.blobSha,
-      content: written.content,
-      merged: written.merged,
+    await this.store.updateDocument(updated);
+    await this.store.saveDocumentOp(workspaceId, opKey, {
+      documentId: doc.id,
+      commitSha: receipt.commitSha,
+      blobSha: receipt.blobSha,
+      content: receipt.content,
+      merged: receipt.merged,
     });
 
     this.hub.publish({ type: 'document.updated', workspaceId, document: updated });
-    if (written.blobSha !== doc.headBlob) {
-      this.reconcileOutdatedComments(workspaceId, updated.id, written.content);
-    }
-    const receiptRoomId = input.roomId ?? updated.roomId;
-    if (receiptRoomId) {
-      this.postDocumentReceipt(workspaceId, receiptRoomId, actor.id, actor.displayName, 'human', updated, 'Saved');
-    }
-    this.recordAudit(workspaceId, 'human', actor.id, 'document.save', 'document', updated.id, {
-      path: updated.path,
-      commitSha: updated.headCommit,
-      merged: written.merged,
+    await this.recordAudit(workspaceId, 'human', actor.id, 'document.save', 'document', doc.id, {
+      path: doc.path,
+      commitSha: receipt.commitSha,
+      baseBlob: input.baseBlob,
     });
 
-    return { ...updated, content: written.content, merged: written.merged };
+    const targetRoomId = input.roomId ?? doc.roomId;
+    if (targetRoomId) {
+      await this.postDocumentReceipt(workspaceId, targetRoomId, actor.id, actor.displayName, 'human', updated, 'Updated document');
+    }
+
+    await this.reconcileOutdatedComments(workspaceId, doc.id, input.content);
+
+    return {
+      ...updated,
+      content: receipt.content,
+      merged: receipt.merged,
+    };
   }
 
   async moveDocument(
@@ -755,62 +712,90 @@ export class DidadiService {
     documentId: string,
     input: MoveDocumentInput,
   ): Promise<DocumentSummary> {
-    this.requireWriter(actor.id, workspaceId);
-    const doc = this.requireDocument(workspaceId, documentId);
+    await this.requireWriter(actor.id, workspaceId);
+    const doc = await this.requireDocument(workspaceId, documentId);
+
+    const opKey = `${workspaceId}:${input.operationId}`;
+    const existingOp = await this.store.getDocumentOp(workspaceId, opKey);
+    if (existingOp) {
+      const existingDoc = await this.store.getDocument(existingOp.documentId);
+      if (existingDoc) return existingDoc;
+    }
+
+    const existingTarget = await this.store.getDocumentByPath(workspaceId, input.newPath);
+    if (existingTarget && existingTarget.id !== doc.id) {
+      throw new AppError(409, 'PATH_EXISTS', `Target path "${input.newPath}" already exists.`);
+    }
+
     const git = this.getGitStore(workspaceId);
-    const moved = await this.wrapGitError(() =>
+    const author = { name: actor.displayName, email: actor.email || `${actor.id}@didadi.local` };
+    const receipt = await this.wrapGitError(() =>
       git.move({
         sourcePath: doc.path,
         targetPath: input.newPath,
         baseBlob: input.baseBlob,
-        author: { name: actor.displayName, email: `${actor.id}@didadi.local` },
+        author,
+        subject: `Move ${doc.path} -> ${input.newPath}`,
       }),
     );
 
+    const now = new Date().toISOString();
     const updated: DocumentSummary = {
       ...doc,
-      path: moved.path,
-      headCommit: moved.commitSha,
-      headBlob: moved.blobSha,
-      updatedAt: new Date().toISOString(),
+      path: receipt.path,
+      headCommit: receipt.commitSha,
+      headBlob: receipt.blobSha,
+      updatedAt: now,
     };
-    this.documents.set(updated.id, updated);
+    await this.store.updateDocument(updated);
+
+    const snap = await this.wrapGitError(() => git.read(updated.path));
+    await this.store.saveDocumentOp(workspaceId, opKey, {
+      documentId: doc.id,
+      commitSha: receipt.commitSha,
+      blobSha: receipt.blobSha,
+      content: snap.content,
+      merged: false,
+    });
 
     // Update message backlinks referencing this document
     const newTitle = updated.path.replace(/\.md$/, '').split('/').pop() ?? updated.path;
-    for (const [msgId, msg] of this.messages.entries()) {
-      if (msg.workspaceId !== workspaceId) continue;
-      let msgChanged = false;
-      let updatedMatDoc = msg.metadata?.materializedDocument;
-      if (updatedMatDoc && updatedMatDoc.documentId === documentId) {
-        updatedMatDoc = { ...updatedMatDoc, path: updated.path, title: newTitle };
-        msgChanged = true;
-      }
-      let updatedMatDocs = msg.metadata?.materializedDocuments;
-      if (updatedMatDocs && updatedMatDocs.some((d) => d.documentId === documentId)) {
-        updatedMatDocs = updatedMatDocs.map((d) =>
-          d.documentId === documentId ? { ...d, path: updated.path, title: newTitle } : d,
-        );
-        msgChanged = true;
-      }
-      if (msgChanged) {
-        this.messages.set(msgId, {
-          ...msg,
-          metadata: {
-            ...msg.metadata,
-            ...(updatedMatDoc ? { materializedDocument: updatedMatDoc } : {}),
-            ...(updatedMatDocs ? { materializedDocuments: updatedMatDocs } : {}),
-          },
-        });
+    const allRooms = await this.store.listRooms(workspaceId);
+    for (const room of allRooms) {
+      const roomMsgs = await this.store.listMessages(workspaceId, room.id, null, 1000);
+      for (const msg of roomMsgs) {
+        let msgChanged = false;
+        let updatedMatDoc = msg.metadata?.materializedDocument;
+        if (updatedMatDoc && updatedMatDoc.documentId === documentId) {
+          updatedMatDoc = { ...updatedMatDoc, path: updated.path, title: newTitle };
+          msgChanged = true;
+        }
+        let updatedMatDocs = msg.metadata?.materializedDocuments;
+        if (updatedMatDocs && updatedMatDocs.some((d) => d.documentId === documentId)) {
+          updatedMatDocs = updatedMatDocs.map((d) =>
+            d.documentId === documentId ? { ...d, path: updated.path, title: newTitle } : d,
+          );
+          msgChanged = true;
+        }
+        if (msgChanged) {
+          await this.store.updateMessage(msg.id, {
+            metadata: {
+              ...msg.metadata,
+              ...(updatedMatDoc ? { materializedDocument: updatedMatDoc } : {}),
+              ...(updatedMatDocs ? { materializedDocuments: updatedMatDocs } : {}),
+            },
+          });
+        }
       }
     }
 
     this.hub.publish({ type: 'document.updated', workspaceId, document: updated });
-    this.recordAudit(workspaceId, 'human', actor.id, 'document.move', 'document', updated.id, {
+    await this.recordAudit(workspaceId, 'human', actor.id, 'document.move', 'document', doc.id, {
       from: doc.path,
       to: updated.path,
-      commitSha: updated.headCommit,
+      commitSha: receipt.commitSha,
     });
+
     return updated;
   }
 
@@ -818,29 +803,28 @@ export class DidadiService {
     actor: User,
     workspaceId: string,
     documentId: string,
+    limit = 20,
   ): Promise<DocumentRevision[]> {
-    this.requireHumanMember(actor.id, workspaceId);
-    const doc = this.requireDocument(workspaceId, documentId);
+    await this.requireHumanMember(actor.id, workspaceId);
+    const doc = await this.requireDocument(workspaceId, documentId);
     const git = this.getGitStore(workspaceId);
-    return this.wrapGitError(() => git.history(doc.path));
+    return this.wrapGitError(() => git.history(doc.path, limit));
   }
 
-  // --- Proposals ---
+  // --- Document Proposals (Human & Agent) ---
 
   async createProposalAsHuman(
     actor: User,
     workspaceId: string,
     input: CreateProposalInput,
   ): Promise<DocumentProposal> {
-    this.requireHumanMember(actor.id, workspaceId);
+    await this.requireWriter(actor.id, workspaceId);
     return this.createProposalInternal(workspaceId, 'human', actor.id, actor.displayName, input);
   }
 
-  listProposals(actor: User, workspaceId: string, documentId?: string): DocumentProposal[] {
-    this.requireHumanMember(actor.id, workspaceId);
-    return [...this.proposals.values()]
-      .filter((p) => p.workspaceId === workspaceId && (!documentId || p.documentId === documentId))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  async listProposals(actor: User, workspaceId: string, documentId?: string): Promise<DocumentProposal[]> {
+    await this.requireHumanMember(actor.id, workspaceId);
+    return this.store.listProposals(workspaceId, documentId);
   }
 
   async acceptProposal(
@@ -848,8 +832,8 @@ export class DidadiService {
     workspaceId: string,
     proposalId: string,
   ): Promise<{ proposal: DocumentProposal; document: DocumentSnapshot & { merged: boolean } }> {
-    this.requireWriter(actor.id, workspaceId);
-    const proposal = this.proposals.get(proposalId);
+    await this.requireWriter(actor.id, workspaceId);
+    const proposal = await this.store.getProposal(proposalId);
     if (!proposal || proposal.workspaceId !== workspaceId) {
       throw new AppError(404, 'PROPOSAL_NOT_FOUND', 'Proposal not found.');
     }
@@ -860,20 +844,27 @@ export class DidadiService {
     const saved = await this.saveDocument(actor, workspaceId, proposal.documentId, {
       content: proposal.proposedContent,
       baseBlob: proposal.baseBlob,
-      operationId: `proposal-accept:${proposal.id}`,
+      operationId: `accept-proposal-${proposal.id}`,
       message: `Accept proposal: ${proposal.summary}`,
     });
 
+    const now = new Date().toISOString();
     const updatedProposal: DocumentProposal = {
       ...proposal,
       status: 'accepted',
       reviewedBy: actor.id,
       mergedCommit: saved.headCommit,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
     };
-    this.proposals.set(updatedProposal.id, updatedProposal);
+    await this.store.updateProposal(proposal.id, {
+      status: 'accepted',
+      reviewedBy: actor.id,
+      mergedCommit: saved.headCommit,
+      updatedAt: now,
+    });
+
     this.hub.publish({ type: 'proposal.updated', workspaceId, proposal: updatedProposal });
-    this.recordAudit(workspaceId, 'human', actor.id, 'proposal.accept', 'proposal', proposal.id, {
+    await this.recordAudit(workspaceId, 'human', actor.id, 'proposal.accept', 'proposal', proposal.id, {
       documentId: proposal.documentId,
       commitSha: saved.headCommit,
     });
@@ -881,85 +872,62 @@ export class DidadiService {
     return { proposal: updatedProposal, document: saved };
   }
 
-  rejectProposal(actor: User, workspaceId: string, proposalId: string): DocumentProposal {
-    this.requireWriter(actor.id, workspaceId);
-    const proposal = this.proposals.get(proposalId);
+  async rejectProposal(actor: User, workspaceId: string, proposalId: string): Promise<DocumentProposal> {
+    await this.requireWriter(actor.id, workspaceId);
+    const proposal = await this.store.getProposal(proposalId);
     if (!proposal || proposal.workspaceId !== workspaceId) {
       throw new AppError(404, 'PROPOSAL_NOT_FOUND', 'Proposal not found.');
     }
     if (proposal.status !== 'open') {
       throw new AppError(409, 'PROPOSAL_CLOSED', `Proposal is already ${proposal.status}.`);
     }
+
+    const now = new Date().toISOString();
     const updated: DocumentProposal = {
       ...proposal,
       status: 'rejected',
       reviewedBy: actor.id,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
     };
-    this.proposals.set(updated.id, updated);
+    await this.store.updateProposal(proposal.id, {
+      status: 'rejected',
+      reviewedBy: actor.id,
+      updatedAt: now,
+    });
+
     this.hub.publish({ type: 'proposal.updated', workspaceId, proposal: updated });
-    this.recordAudit(workspaceId, 'human', actor.id, 'proposal.reject', 'proposal', proposal.id, {});
+    await this.recordAudit(workspaceId, 'human', actor.id, 'proposal.reject', 'proposal', proposal.id, {});
     return updated;
   }
 
-  // --- Full-Text Search across Messages & Git Documents ---
+  // --- Search across Messages and Document contents ---
 
-  async search(
-    actor: User,
-    workspaceId: string,
-    query: SearchQuery,
-  ): Promise<SearchResults> {
-    this.requireHumanMember(actor.id, workspaceId);
+  async search(actor: User, workspaceId: string, query: SearchQuery): Promise<SearchResults> {
+    await this.requireHumanMember(actor.id, workspaceId);
     const needle = query.q.trim().toLowerCase();
-    const scope = query.scope;
-    const limit = query.limit;
+    const scope = query.scope ?? 'all';
+    const limit = query.limit ?? 20;
 
     const matchingMessages: MessageSearchResult[] = [];
     const matchingDocuments: DocumentSearchResult[] = [];
 
-    if (needle.length === 0) {
-      return {
-        query: query.q,
-        scope,
-        total: 0,
-        messages: [],
-        documents: [],
-      };
-    }
-
     if (scope === 'all' || scope === 'messages') {
-      const msgs = [...this.messages.values()]
-        .filter((m) => m.workspaceId === workspaceId && m.body.toLowerCase().includes(needle))
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-
+      const msgs = await this.store.searchMessages(workspaceId, needle, limit);
       for (const m of msgs) {
-        const body = m.body;
-        const lower = body.toLowerCase();
-        const matchIdx = lower.indexOf(needle);
-        const start = Math.max(0, matchIdx - 30);
-        const end = Math.min(body.length, matchIdx + needle.length + 50);
-        let snippet = body.slice(start, end).trim();
-        if (start > 0) snippet = '...' + snippet;
-        if (end < body.length) snippet = snippet + '...';
-
         matchingMessages.push({
           type: 'message',
-          roomId: m.roomId,
           messageId: m.id,
+          roomId: m.roomId,
           senderName: m.senderName,
           body: m.body,
-          snippet: snippet || body.slice(0, 80),
+          snippet: m.body.slice(0, 200),
           createdAt: m.createdAt,
         });
-        if (matchingMessages.length >= limit) break;
       }
     }
 
     if (scope === 'all' || scope === 'documents') {
-      const docs = [...this.documents.values()]
-        .filter((d) => d.workspaceId === workspaceId)
-        .sort((a, b) => a.path.localeCompare(b.path));
-
+      const docs = await this.store.listDocuments(workspaceId);
       const git = this.getGitStore(workspaceId);
 
       for (const doc of docs) {
@@ -1022,12 +990,10 @@ export class DidadiService {
 
   // --- Document Comments (PostgreSQL-stored, Git-anchored) ---
 
-  listDocumentComments(actor: User, workspaceId: string, documentId: string): DocumentComment[] {
-    this.requireHumanMember(actor.id, workspaceId);
-    this.requireDocument(workspaceId, documentId);
-    return [...this.comments.values()]
-      .filter((c) => c.workspaceId === workspaceId && c.documentId === documentId)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  async listDocumentComments(actor: User, workspaceId: string, documentId: string): Promise<DocumentComment[]> {
+    await this.requireHumanMember(actor.id, workspaceId);
+    await this.requireDocument(workspaceId, documentId);
+    return this.store.listComments(workspaceId, documentId);
   }
 
   async createDocumentComment(
@@ -1036,7 +1002,7 @@ export class DidadiService {
     documentId: string,
     input: CreateDocumentCommentInput,
   ): Promise<{ comment: DocumentComment; createdTasks: Task[] }> {
-    this.requireHumanMember(actor.id, workspaceId);
+    await this.requireHumanMember(actor.id, workspaceId);
     const comment = await this.createDocumentCommentInternal(
       workspaceId,
       documentId,
@@ -1047,18 +1013,16 @@ export class DidadiService {
     );
 
     const createdTasks: Task[] = [];
-    const doc = this.requireDocument(workspaceId, documentId);
-    const targetRoomId =
-      doc.roomId ??
-      [...this.rooms.values()].find((r) => r.workspaceId === workspaceId)?.id ??
-      null;
+    const doc = await this.requireDocument(workspaceId, documentId);
+    const rooms = await this.store.listRooms(workspaceId);
+    const targetRoomId = doc.roomId ?? rooms[0]?.id ?? null;
 
     if (targetRoomId && input.mentions.length > 0) {
       const anchor = comment.lineStart
         ? ` (${doc.path}:${comment.lineStart}${comment.lineEnd && comment.lineEnd !== comment.lineStart ? `-${comment.lineEnd}` : ''} @ ${comment.commitSha.slice(0, 8)})`
         : ` (${doc.path} @ ${comment.commitSha.slice(0, 8)})`;
       for (const mentionedId of new Set(input.mentions)) {
-        const agent = this.agents.get(mentionedId);
+        const agent = await this.store.getAgent(mentionedId);
         if (!agent || agent.workspaceId !== workspaceId || agent.revokedAt) continue;
         const now = new Date().toISOString();
         const task: TaskRecord = {
@@ -1082,15 +1046,14 @@ export class DidadiService {
           createdAt: now,
           updatedAt: now,
         };
-        this.tasks.set(task.id, task);
+        await this.store.createTask(task);
         const pub = this.toPublicTask(task);
         createdTasks.push(pub);
         this.hub.publish({ type: 'task.updated', workspaceId, task: pub });
         this.hub.notifyAgentTask(agent.id, pub);
-        this.recordAudit(workspaceId, 'human', actor.id, 'task.create', 'task', task.id, {
+        await this.recordAudit(workspaceId, 'human', actor.id, 'task.create', 'task', task.id, {
+          instruction: task.instruction,
           agentId: agent.id,
-          documentId: doc.id,
-          commentId: comment.id,
         });
       }
     }
@@ -1098,29 +1061,36 @@ export class DidadiService {
     return { comment, createdTasks };
   }
 
-  updateDocumentComment(
+  async updateDocumentComment(
     actor: User,
     workspaceId: string,
     documentId: string,
     commentId: string,
     input: UpdateDocumentCommentInput,
-  ): DocumentComment {
-    this.requireHumanMember(actor.id, workspaceId);
-    this.requireDocument(workspaceId, documentId);
-    const comment = this.comments.get(commentId);
+  ): Promise<DocumentComment> {
+    await this.requireHumanMember(actor.id, workspaceId);
+    await this.requireDocument(workspaceId, documentId);
+    const comment = await this.store.getComment(commentId);
     if (!comment || comment.workspaceId !== workspaceId || comment.documentId !== documentId) {
-      throw new AppError(404, 'COMMENT_NOT_FOUND', 'Document comment not found.');
+      throw new AppError(404, 'COMMENT_NOT_FOUND', 'Comment not found in workspace.');
     }
+
+    const now = new Date().toISOString();
     const updated: DocumentComment = {
       ...comment,
       status: input.status,
       resolvedBy: input.status === 'resolved' ? actor.id : null,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
     };
-    this.comments.set(updated.id, updated);
+    await this.store.updateComment(comment.id, {
+      status: input.status,
+      resolvedBy: input.status === 'resolved' ? actor.id : null,
+      updatedAt: now,
+    });
+
     this.hub.publish({ type: 'comment.updated', workspaceId, comment: updated });
-    this.recordAudit(workspaceId, 'human', actor.id, `comment.${input.status}`, 'comment', updated.id, {
-      documentId,
+    await this.recordAudit(workspaceId, 'human', actor.id, 'comment.update', 'comment', comment.id, {
+      status: input.status,
     });
     return updated;
   }
@@ -1130,8 +1100,8 @@ export class DidadiService {
     documentId: string,
     input: CreateDocumentCommentInput,
   ): Promise<DocumentComment> {
-    const doc = this.requireDocument(agent.workspaceId, documentId);
-    this.requireGrant(agent.workspaceId, agent.id, 'document', doc.path, 'read');
+    const doc = await this.requireDocument(agent.workspaceId, documentId);
+    await this.requireGrant(agent.workspaceId, agent.id, 'document', doc.path, 'read');
     return this.createDocumentCommentInternal(
       agent.workspaceId,
       documentId,
@@ -1150,19 +1120,20 @@ export class DidadiService {
     authorName: string,
     input: CreateDocumentCommentInput,
   ): Promise<DocumentComment> {
-    const doc = this.requireDocument(workspaceId, documentId);
+    const doc = await this.requireDocument(workspaceId, documentId);
+    const git = this.getGitStore(workspaceId);
+    const snap = await this.wrapGitError(() => git.read(doc.path, input.commitSha));
+
     if (input.parentCommentId) {
-      const parent = this.comments.get(input.parentCommentId);
-      if (!parent || parent.documentId !== documentId || parent.workspaceId !== workspaceId) {
-        throw new AppError(404, 'COMMENT_NOT_FOUND', 'Parent comment not found.');
+      const parent = await this.store.getComment(input.parentCommentId);
+      if (!parent || parent.workspaceId !== workspaceId || parent.documentId !== doc.id) {
+        throw new AppError(404, 'PARENT_COMMENT_NOT_FOUND', 'Parent comment not found for this document.');
       }
     }
+
     if (input.lineStart && input.lineEnd && input.lineEnd < input.lineStart) {
       throw new AppError(400, 'INVALID_LINE_RANGE', 'lineEnd must be >= lineStart.');
     }
-
-    const git = this.getGitStore(workspaceId);
-    const snap = await this.wrapGitError(() => git.read(doc.path, input.commitSha));
 
     const lines = snap.content.split('\n');
     const totalLines = lines.length;
@@ -1185,6 +1156,16 @@ export class DidadiService {
       }
     }
 
+    // Anchor verification: ensure quoteText actually matches target line range in Git blob
+    if (input.quoteText && input.lineStart) {
+      const startIdx = Math.max(0, input.lineStart - 1);
+      const endIdx = input.lineEnd ? Math.max(startIdx, input.lineEnd) : startIdx + 1;
+      const targetSlice = lines.slice(startIdx, endIdx).join('\n');
+      if (!targetSlice.includes(input.quoteText) && !snap.content.includes(input.quoteText)) {
+        throw new AppError(400, 'QUOTE_MISMATCH', 'Quoted text does not match document content at anchor.');
+      }
+    }
+
     let quoteText = input.quoteText ?? null;
     if (!quoteText && input.lineStart) {
       const startIdx = Math.max(0, input.lineStart - 1);
@@ -1199,7 +1180,7 @@ export class DidadiService {
     const comment: DocumentComment = {
       id: randomUUID(),
       workspaceId,
-      documentId,
+      documentId: doc.id,
       parentCommentId: input.parentCommentId ?? null,
       proposalId: input.proposalId ?? null,
       authorKind,
@@ -1216,26 +1197,22 @@ export class DidadiService {
       createdAt: now,
       updatedAt: now,
     };
-    this.comments.set(comment.id, comment);
+    await this.store.createComment(comment);
+
     this.hub.publish({ type: 'comment.created', workspaceId, comment });
-    this.recordAudit(workspaceId, authorKind, authorId, 'comment.create', 'comment', comment.id, {
-      documentId,
-      commitSha: comment.commitSha,
+    await this.recordAudit(workspaceId, authorKind, authorId, 'comment.create', 'comment', comment.id, {
+      documentId: doc.id,
       lineStart: comment.lineStart,
     });
     return comment;
   }
 
-  private reconcileOutdatedComments(workspaceId: string, documentId: string, newContent: string): void {
+  private async reconcileOutdatedComments(workspaceId: string, documentId: string, newContent: string): Promise<void> {
+    const comments = await this.store.listComments(workspaceId, documentId);
     const newLines = newContent.split('\n');
     const now = new Date().toISOString();
-    for (const comment of this.comments.values()) {
-      if (
-        comment.workspaceId !== workspaceId ||
-        comment.documentId !== documentId ||
-        comment.status !== 'open' ||
-        comment.parentCommentId !== null
-      ) {
+    for (const comment of comments) {
+      if (comment.status !== 'open' || comment.parentCommentId !== null) {
         continue;
       }
       if (!comment.lineStart && !comment.quoteText) continue;
@@ -1253,7 +1230,7 @@ export class DidadiService {
           status: 'outdated',
           updatedAt: now,
         };
-        this.comments.set(updated.id, updated);
+        await this.store.updateComment(comment.id, { status: 'outdated', updatedAt: now });
         this.hub.publish({ type: 'comment.updated', workspaceId, comment: updated });
       }
     }
@@ -1261,12 +1238,12 @@ export class DidadiService {
 
   // --- Agents, Grants & Tasks ---
 
-  registerAgent(
+  async registerAgent(
     actor: User,
     workspaceId: string,
     input: RegisterAgentInput,
-  ): { agent: Agent; token: string } {
-    this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
+  ): Promise<{ agent: Agent; token: string }> {
+    await this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
     const rawToken = generateToken('dda');
     const tokenHash = hashToken(rawToken);
     const now = new Date().toISOString();
@@ -1282,9 +1259,8 @@ export class DidadiService {
       createdAt: now,
       tokenHash,
     };
-    this.agents.set(record.id, record);
-    this.agentsByTokenHash.set(tokenHash, record.id);
-    this.addMemberRecord({
+    await this.store.createAgent(record);
+    await this.addMemberRecord({
       id: randomUUID(),
       workspaceId,
       kind: 'agent',
@@ -1293,35 +1269,36 @@ export class DidadiService {
       role: 'member',
       joinedAt: now,
     });
-    this.recordAudit(workspaceId, 'human', actor.id, 'agent.register', 'agent', record.id, {
+    await this.recordAudit(workspaceId, 'human', actor.id, 'agent.register', 'agent', record.id, {
       name: record.name,
       capabilities: record.capabilities,
     });
     return { agent: this.toPublicAgent(record), token: rawToken };
   }
 
-  listAgents(actor: User, workspaceId: string): Agent[] {
-    this.requireHumanMember(actor.id, workspaceId);
-    return [...this.agents.values()]
-      .filter((a) => a.workspaceId === workspaceId)
-      .map((a) => this.toPublicAgent(a));
+  async listAgents(actor: User, workspaceId: string): Promise<Agent[]> {
+    await this.requireHumanMember(actor.id, workspaceId);
+    const agents = await this.store.listAgents(workspaceId);
+    return agents.map((a) => this.toPublicAgent(a));
   }
 
-  revokeAgent(actor: User, workspaceId: string, agentId: string): Agent {
-    this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
-    const agent = this.agents.get(agentId);
+  async revokeAgent(actor: User, workspaceId: string, agentId: string): Promise<Agent> {
+    await this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
+    const agent = await this.store.getAgent(agentId);
     if (!agent || agent.workspaceId !== workspaceId) {
       throw new AppError(404, 'AGENT_NOT_FOUND', 'Agent not found.');
     }
-    agent.revokedAt = new Date().toISOString();
+    const now = new Date().toISOString();
+    agent.revokedAt = now;
+    await this.store.updateAgent(agent.id, { revokedAt: now });
     this.hub.publish({ type: 'agent.presence', workspaceId, agentId: agent.id, online: false });
-    this.recordAudit(workspaceId, 'human', actor.id, 'agent.revoke', 'agent', agent.id, {});
+    await this.recordAudit(workspaceId, 'human', actor.id, 'agent.revoke', 'agent', agent.id, {});
     return this.toPublicAgent(agent);
   }
 
-  createGrant(actor: User, workspaceId: string, input: CreateGrantInput): Grant {
-    this.requireWriter(actor.id, workspaceId);
-    const agent = this.agents.get(input.agentId);
+  async createGrant(actor: User, workspaceId: string, input: CreateGrantInput): Promise<Grant> {
+    await this.requireWriter(actor.id, workspaceId);
+    const agent = await this.store.getAgent(input.agentId);
     if (!agent || agent.workspaceId !== workspaceId || agent.revokedAt) {
       throw new AppError(404, 'AGENT_NOT_FOUND', 'Active Agent not found in workspace.');
     }
@@ -1337,8 +1314,8 @@ export class DidadiService {
       revokedAt: null,
       createdAt: new Date().toISOString(),
     };
-    this.grants.set(grant.id, grant);
-    this.recordAudit(workspaceId, 'human', actor.id, 'grant.issue', 'grant', grant.id, {
+    await this.store.createGrant(grant);
+    await this.recordAudit(workspaceId, 'human', actor.id, 'grant.issue', 'grant', grant.id, {
       agentId: grant.agentId,
       scope: grant.scope,
       resource: grant.resource,
@@ -1347,67 +1324,71 @@ export class DidadiService {
     return grant;
   }
 
-  listGrants(actor: User, workspaceId: string): Grant[] {
-    this.requireHumanMember(actor.id, workspaceId);
-    return [...this.grants.values()].filter((g) => g.workspaceId === workspaceId);
+  async listGrants(actor: User, workspaceId: string): Promise<Grant[]> {
+    await this.requireHumanMember(actor.id, workspaceId);
+    return this.store.listGrants(workspaceId);
   }
 
-  revokeGrant(actor: User, workspaceId: string, grantId: string): Grant {
-    this.requireWriter(actor.id, workspaceId);
-    const grant = this.grants.get(grantId);
+  async revokeGrant(actor: User, workspaceId: string, grantId: string): Promise<Grant> {
+    await this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
+    const grant = await this.store.getGrant(grantId);
     if (!grant || grant.workspaceId !== workspaceId) {
       throw new AppError(404, 'GRANT_NOT_FOUND', 'Grant not found.');
     }
-    grant.revokedAt = new Date().toISOString();
-    this.recordAudit(workspaceId, 'human', actor.id, 'grant.revoke', 'grant', grant.id, {
-      agentId: grant.agentId,
-    });
+    const now = new Date().toISOString();
+    grant.revokedAt = now;
+    await this.store.revokeGrant(grant.id, now);
+    await this.recordAudit(workspaceId, 'human', actor.id, 'grant.revoke', 'grant', grant.id, {});
     return grant;
   }
 
-  listTasks(actor: User, workspaceId: string): Task[] {
-    this.requireHumanMember(actor.id, workspaceId);
-    return [...this.tasks.values()]
-      .filter((t) => t.workspaceId === workspaceId)
+  async listTasks(actor: User, workspaceId: string): Promise<Task[]> {
+    await this.requireHumanMember(actor.id, workspaceId);
+    const tasks = await this.store.listTasks(workspaceId);
+    return tasks
       .map((t) => this.toPublicTask(t))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
-  cancelTask(actor: User, workspaceId: string, taskId: string): Task {
-    this.requireHumanMember(actor.id, workspaceId);
-    const task = this.tasks.get(taskId);
+  async cancelTask(actor: User, workspaceId: string, taskId: string): Promise<Task> {
+    await this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
+    const task = await this.store.getTask(taskId);
     if (!task || task.workspaceId !== workspaceId) {
       throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found.');
     }
-    if (task.status === 'queued' || task.status === 'running') {
-      task.status = 'cancelled';
-      task.leaseTokenHash = null;
-      task.leaseExpiresAt = null;
-      task.lastError = 'Cancelled by user';
-      task.updatedAt = new Date().toISOString();
-      const pub = this.toPublicTask(task);
-      this.hub.publish({ type: 'task.updated', workspaceId, task: pub });
-      this.recordAudit(workspaceId, 'human', actor.id, 'task.cancel', 'task', task.id, {});
-    }
-    return this.toPublicTask(task);
+    const now = new Date().toISOString();
+    task.status = 'cancelled';
+    task.leaseTokenHash = null;
+    task.leaseExpiresAt = null;
+    task.updatedAt = now;
+    await this.store.updateTask(task.id, {
+      status: 'cancelled',
+      leaseTokenHash: null,
+      leaseExpiresAt: null,
+      updatedAt: now,
+    });
+
+    const pub = this.toPublicTask(task);
+    this.hub.publish({ type: 'task.updated', workspaceId, task: pub });
+    await this.recordAudit(workspaceId, 'human', actor.id, 'task.cancel', 'task', task.id, {});
+    return pub;
   }
 
-  listAuditEvents(actor: User, workspaceId: string): AuditEvent[] {
-    this.requireHumanMember(actor.id, workspaceId);
-    return this.auditEvents
-      .filter((e) => e.workspaceId === workspaceId)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  async listAuditEvents(actor: User, workspaceId: string): Promise<AuditEvent[]> {
+    await this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
+    return this.store.listAuditEvents(workspaceId, 100);
   }
 
-  // --- Agent Runtime Gateway Endpoints ---
+  // --- External Agent SDK Interfaces ---
 
-  agentHeartbeat(agent: Agent): { ok: true; lastSeenAt: string } {
-    const rec = this.agents.get(agent.id);
+  async agentHeartbeat(agent: Agent): Promise<{ ok: true; lastSeenAt: string }> {
+    const rec = await this.store.getAgent(agent.id);
     if (!rec || rec.revokedAt) {
       throw new AppError(401, 'AGENT_UNAUTHORIZED', 'Agent revoked.');
     }
     const now = new Date().toISOString();
     rec.lastSeenAt = now;
+    await this.store.updateAgent(rec.id, { lastSeenAt: now });
     this.hub.publish({
       type: 'agent.presence',
       workspaceId: rec.workspaceId,
@@ -1417,12 +1398,13 @@ export class DidadiService {
     return { ok: true, lastSeenAt: now };
   }
 
-  claimTask(agent: Agent): ClaimedTask | null {
+  async claimTask(agent: Agent): Promise<ClaimedTask | null> {
     const nowMs = Date.now();
+    const tasks = await this.store.listTasks(agent.workspaceId, { agentId: agent.id });
+
     // Reclaim expired leases first
-    for (const task of this.tasks.values()) {
+    for (const task of tasks) {
       if (
-        task.agentId === agent.id &&
         task.status === 'running' &&
         task.leaseExpiresAt &&
         new Date(task.leaseExpiresAt).getTime() <= nowMs
@@ -1433,17 +1415,29 @@ export class DidadiService {
           task.leaseTokenHash = null;
           task.leaseExpiresAt = null;
           task.updatedAt = new Date().toISOString();
+          await this.store.updateTask(task.id, {
+            status: 'failed',
+            lastError: task.lastError,
+            leaseTokenHash: null,
+            leaseExpiresAt: null,
+            updatedAt: task.updatedAt,
+          });
           this.hub.publish({ type: 'task.updated', workspaceId: task.workspaceId, task: this.toPublicTask(task) });
         } else {
           task.status = 'queued';
           task.leaseTokenHash = null;
           task.leaseExpiresAt = null;
+          await this.store.updateTask(task.id, {
+            status: 'queued',
+            leaseTokenHash: null,
+            leaseExpiresAt: null,
+          });
         }
       }
     }
 
-    const next = [...this.tasks.values()]
-      .filter((t) => t.agentId === agent.id && t.status === 'queued')
+    const next = tasks
+      .filter((t) => t.status === 'queued')
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
     if (!next) return null;
 
@@ -1455,32 +1449,61 @@ export class DidadiService {
     next.leaseExpiresAt = leaseExpiresAt;
     next.updatedAt = new Date().toISOString();
 
+    await this.store.updateTask(next.id, {
+      status: 'running',
+      attempts: next.attempts,
+      leaseTokenHash: next.leaseTokenHash,
+      leaseExpiresAt: next.leaseExpiresAt,
+      updatedAt: next.updatedAt,
+    });
+
     const pub = this.toPublicTask(next);
     this.hub.publish({ type: 'task.updated', workspaceId: next.workspaceId, task: pub });
     return { task: pub, leaseToken, leaseExpiresAt };
   }
 
-  reportTaskProgress(agent: Agent, taskId: string, input: ReportTaskProgressInput): Task {
-    const task = this.requireAgentTaskLease(agent, taskId, input.leaseToken);
-    task.progressMessage = input.message;
-    task.progressPercent = input.percent ?? task.progressPercent;
-    task.leaseExpiresAt = new Date(Date.now() + TASK_LEASE_MS).toISOString();
-    task.updatedAt = new Date().toISOString();
+  async reportTaskProgress(agent: Agent, taskId: string, input: ReportTaskProgressInput): Promise<Task> {
+    const task = await this.requireAgentTaskLease(agent, taskId, input.leaseToken);
+    const progressMessage = input.message;
+    const progressPercent = input.percent ?? task.progressPercent;
+    const leaseExpiresAt = new Date(Date.now() + TASK_LEASE_MS).toISOString();
+    const updatedAt = new Date().toISOString();
+
+    await this.store.updateTask(task.id, {
+      progressMessage,
+      progressPercent,
+      leaseExpiresAt,
+      updatedAt,
+    });
+    task.progressMessage = progressMessage;
+    task.progressPercent = progressPercent;
+    task.leaseExpiresAt = leaseExpiresAt;
+    task.updatedAt = updatedAt;
+
     const pub = this.toPublicTask(task);
     this.hub.publish({ type: 'task.updated', workspaceId: task.workspaceId, task: pub });
     return pub;
   }
 
-  completeTask(agent: Agent, taskId: string, input: CompleteTaskInput): Task {
-    const task = this.requireAgentTaskLease(agent, taskId, input.leaseToken);
-    this.requireGrant(agent.workspaceId, agent.id, 'room', task.roomId, 'reply');
+  async completeTask(agent: Agent, taskId: string, input: CompleteTaskInput): Promise<Task> {
+    const task = await this.requireAgentTaskLease(agent, taskId, input.leaseToken);
+    await this.requireGrant(agent.workspaceId, agent.id, 'room', task.roomId, 'reply');
 
+    const now = new Date().toISOString();
+    await this.store.updateTask(task.id, {
+      status: 'completed',
+      progressPercent: 100,
+      outcome: input.outcome,
+      leaseTokenHash: null,
+      leaseExpiresAt: null,
+      updatedAt: now,
+    });
     task.status = 'completed';
     task.progressPercent = 100;
     task.outcome = input.outcome;
     task.leaseTokenHash = null;
     task.leaseExpiresAt = null;
-    task.updatedAt = new Date().toISOString();
+    task.updatedAt = now;
 
     const reply: Message = {
       id: randomUUID(),
@@ -1497,32 +1520,43 @@ export class DidadiService {
         taskId: task.id,
         proposalId: input.outcome.proposalId,
       },
-      createdAt: new Date().toISOString(),
+      createdAt: now,
     };
-    this.messages.set(reply.id, reply);
+    await this.store.createMessage(reply);
     this.hub.publish({ type: 'message.created', workspaceId: task.workspaceId, message: reply });
 
     const pub = this.toPublicTask(task);
     this.hub.publish({ type: 'task.updated', workspaceId: task.workspaceId, task: pub });
-    this.recordAudit(task.workspaceId, 'agent', agent.id, 'task.complete', 'task', task.id, {
+    await this.recordAudit(task.workspaceId, 'agent', agent.id, 'task.complete', 'task', task.id, {
       proposalId: input.outcome.proposalId ?? null,
     });
     return pub;
   }
 
-  failTask(agent: Agent, taskId: string, input: FailTaskInput): Task {
-    const task = this.requireAgentTaskLease(agent, taskId, input.leaseToken);
+  async failTask(agent: Agent, taskId: string, input: FailTaskInput): Promise<Task> {
+    const task = await this.requireAgentTaskLease(agent, taskId, input.leaseToken);
+    const newStatus = input.retryable && task.attempts < task.maxAttempts ? 'queued' : 'failed';
+    const now = new Date().toISOString();
+
+    await this.store.updateTask(task.id, {
+      lastError: input.reason,
+      leaseTokenHash: null,
+      leaseExpiresAt: null,
+      status: newStatus,
+      updatedAt: now,
+    });
     task.lastError = input.reason;
     task.leaseTokenHash = null;
     task.leaseExpiresAt = null;
-    task.status = input.retryable && task.attempts < task.maxAttempts ? 'queued' : 'failed';
-    task.updatedAt = new Date().toISOString();
+    task.status = newStatus;
+    task.updatedAt = now;
+
     const pub = this.toPublicTask(task);
     this.hub.publish({ type: 'task.updated', workspaceId: task.workspaceId, task: pub });
     if (task.status === 'queued') {
       this.hub.notifyAgentTask(task.agentId, pub);
     }
-    this.recordAudit(task.workspaceId, 'agent', agent.id, 'task.fail', 'task', task.id, {
+    await this.recordAudit(task.workspaceId, 'agent', agent.id, 'task.fail', 'task', task.id, {
       reason: input.reason,
       retryable: input.retryable,
     });
@@ -1530,48 +1564,51 @@ export class DidadiService {
   }
 
   async readDocumentAsAgent(agent: Agent, documentId: string): Promise<DocumentSnapshot> {
-    const doc = this.requireDocument(agent.workspaceId, documentId);
-    this.requireGrant(agent.workspaceId, agent.id, 'document', doc.path, 'read');
+    const doc = await this.requireDocument(agent.workspaceId, documentId);
+    await this.requireGrant(agent.workspaceId, agent.id, 'document', doc.path, 'read');
     const git = this.getGitStore(agent.workspaceId);
     const snap = await this.wrapGitError(() => git.read(doc.path));
     return { ...doc, headCommit: snap.commitSha, headBlob: snap.blobSha, content: snap.content };
   }
 
   async createProposalAsAgent(agent: Agent, input: CreateProposalInput): Promise<DocumentProposal> {
-    const doc = this.requireDocument(agent.workspaceId, input.documentId);
-    this.requireGrant(agent.workspaceId, agent.id, 'document', doc.path, 'propose');
+    const doc = await this.requireDocument(agent.workspaceId, input.documentId);
+    await this.requireGrant(agent.workspaceId, agent.id, 'document', doc.path, 'propose');
     return this.createProposalInternal(agent.workspaceId, 'agent', agent.id, agent.name, input);
   }
 
-  listRoomsAsAgent(agent: Agent): Room[] {
-    return [...this.rooms.values()]
-      .filter((r) => r.workspaceId === agent.workspaceId && this.hasRoomGrant(agent.workspaceId, agent.id, r.id, 'read'))
-      .sort((a, b) => a.name.localeCompare(b.name));
+  async listRoomsAsAgent(agent: Agent): Promise<Room[]> {
+    const rooms = await this.store.listRooms(agent.workspaceId);
+    const grantedRooms: Room[] = [];
+    for (const r of rooms) {
+      if (await this.hasRoomGrant(agent.workspaceId, agent.id, r.id, 'read')) {
+        grantedRooms.push(r);
+      }
+    }
+    return grantedRooms.sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  listRoomMessagesAsAgent(agent: Agent, roomId: string, limit = 50): Message[] {
-    const room = this.requireRoom(agent.workspaceId, roomId);
-    this.requireGrant(agent.workspaceId, agent.id, 'room', room.id, 'read');
+  async listRoomMessagesAsAgent(agent: Agent, roomId: string, limit = 50): Promise<Message[]> {
+    const room = await this.requireRoom(agent.workspaceId, roomId);
+    await this.requireGrant(agent.workspaceId, agent.id, 'room', room.id, 'read');
     const max = Math.min(Math.max(1, limit), 200);
-    return [...this.messages.values()]
-      .filter((m) => m.workspaceId === agent.workspaceId && m.roomId === room.id)
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-      .slice(-max);
+    const msgs = await this.store.listMessages(agent.workspaceId, room.id, undefined, max);
+    return msgs;
   }
 
-  postMessageAsAgent(agent: Agent, roomId: string, input: SendMessageInput): Message {
-    const room = this.requireRoom(agent.workspaceId, roomId);
-    this.requireGrant(agent.workspaceId, agent.id, 'room', room.id, 'write');
+  async postMessageAsAgent(agent: Agent, roomId: string, input: SendMessageInput): Promise<Message> {
+    const room = await this.requireRoom(agent.workspaceId, roomId);
+    await this.requireGrant(agent.workspaceId, agent.id, 'room', room.id, 'write');
 
     if (input.replyToMessageId) {
-      const quoted = this.messages.get(input.replyToMessageId);
+      const quoted = await this.store.getMessage(input.replyToMessageId);
       if (!quoted || quoted.workspaceId !== agent.workspaceId || quoted.roomId !== room.id) {
         throw new AppError(404, 'MESSAGE_NOT_FOUND', 'Quoted message not found in this room.');
       }
     }
 
     if (input.threadRootId) {
-      const threadRoot = this.messages.get(input.threadRootId);
+      const threadRoot = await this.store.getMessage(input.threadRootId);
       if (!threadRoot || threadRoot.workspaceId !== agent.workspaceId || threadRoot.roomId !== room.id) {
         throw new AppError(404, 'THREAD_NOT_FOUND', 'Thread root message not found in this room.');
       }
@@ -1587,22 +1624,19 @@ export class DidadiService {
       senderId: agent.id,
       senderName: agent.name,
       body: input.body,
-      mentions: input.mentions ?? [],
+      mentions: input.mentions,
       metadata: null,
       createdAt: new Date().toISOString(),
     };
-    this.messages.set(message.id, message);
+    await this.store.createMessage(message);
     this.hub.publish({ type: 'message.created', workspaceId: agent.workspaceId, message });
-    this.recordAudit(agent.workspaceId, 'agent', agent.id, 'message.send', 'message', message.id, {
-      roomId: room.id,
-    });
     return message;
   }
 
-  listTasksAsAgent(agent: Agent, status?: string): Task[] {
-    return [...this.tasks.values()]
+  async listTasksAsAgent(agent: Agent, status?: string): Promise<Task[]> {
+    const tasks = await this.store.listTasks(agent.workspaceId, { agentId: agent.id, status });
+    return tasks
       .filter((t) => {
-        if (t.workspaceId !== agent.workspaceId) return false;
         if (status && t.status !== status) return false;
         return t.agentId === agent.id || t.agentId === null || t.status === 'queued';
       })
@@ -1610,10 +1644,10 @@ export class DidadiService {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
-  private hasRoomGrant(workspaceId: string, agentId: string, roomId: string, action: GrantAction): boolean {
+  private async hasRoomGrant(workspaceId: string, agentId: string, roomId: string, action: GrantAction): Promise<boolean> {
+    const grants = await this.store.listGrants(workspaceId, agentId);
     const now = Date.now();
-    for (const grant of this.grants.values()) {
-      if (grant.workspaceId !== workspaceId || grant.agentId !== agentId) continue;
+    for (const grant of grants) {
       if (grant.revokedAt) continue;
       if (grant.expiresAt && new Date(grant.expiresAt).getTime() <= now) continue;
       if (grant.scope !== 'room') continue;
@@ -1632,7 +1666,7 @@ export class DidadiService {
     authorName: string,
     input: CreateProposalInput,
   ): Promise<DocumentProposal> {
-    const doc = this.requireDocument(workspaceId, input.documentId);
+    const doc = await this.requireDocument(workspaceId, input.documentId);
     const git = this.getGitStore(workspaceId);
     const baseSnap = await this.wrapGitError(() => git.read(doc.path));
     const diff = GitDocumentStore.unifiedDiff(doc.path, baseSnap.content, input.proposedContent);
@@ -1656,16 +1690,16 @@ export class DidadiService {
       createdAt: now,
       updatedAt: now,
     };
-    this.proposals.set(proposal.id, proposal);
+    await this.store.createProposal(proposal);
     this.hub.publish({ type: 'proposal.updated', workspaceId, proposal });
-    this.recordAudit(workspaceId, authorKind, authorId, 'proposal.create', 'proposal', proposal.id, {
+    await this.recordAudit(workspaceId, authorKind, authorId, 'proposal.create', 'proposal', proposal.id, {
       documentId: doc.id,
       taskId: proposal.taskId,
     });
     return proposal;
   }
 
-  private postDocumentReceipt(
+  private async postDocumentReceipt(
     workspaceId: string,
     roomId: string,
     actorId: string,
@@ -1673,8 +1707,8 @@ export class DidadiService {
     actorKind: MemberKind,
     doc: DocumentSummary,
     verb: string,
-  ): void {
-    const room = this.rooms.get(roomId);
+  ): Promise<void> {
+    const room = await this.store.getRoom(roomId);
     if (!room || room.workspaceId !== workspaceId) return;
     const metadata: MessageMetadata = {
       documentReceipt: {
@@ -1697,20 +1731,20 @@ export class DidadiService {
       metadata,
       createdAt: new Date().toISOString(),
     };
-    this.messages.set(msg.id, msg);
+    await this.store.createMessage(msg);
     this.hub.publish({ type: 'message.created', workspaceId, message: msg });
   }
 
-  private requireGrant(
+  private async requireGrant(
     workspaceId: string,
     agentId: string,
     scope: GrantScope,
     resource: string,
     action: GrantAction,
-  ): void {
+  ): Promise<void> {
+    const grants = await this.store.listGrants(workspaceId, agentId);
     const now = Date.now();
-    for (const grant of this.grants.values()) {
-      if (grant.workspaceId !== workspaceId || grant.agentId !== agentId) continue;
+    for (const grant of grants) {
       if (grant.revokedAt) continue;
       if (grant.expiresAt && new Date(grant.expiresAt).getTime() <= now) continue;
       if (grant.scope !== scope) continue;
@@ -1728,8 +1762,8 @@ export class DidadiService {
     );
   }
 
-  private requireAgentTaskLease(agent: Agent, taskId: string, leaseToken: string): TaskRecord {
-    const task = this.tasks.get(taskId);
+  private async requireAgentTaskLease(agent: Agent, taskId: string, leaseToken: string): Promise<TaskRecord> {
+    const task = await this.store.getTask(taskId);
     if (!task || task.agentId !== agent.id) {
       throw new AppError(404, 'TASK_NOT_FOUND', 'Task not found for this Agent.');
     }
@@ -1748,10 +1782,10 @@ export class DidadiService {
     return task;
   }
 
-  private createSession(userId: string): string {
+  private async createSession(userId: string): Promise<string> {
     const raw = generateToken('dds');
     const tokenHash = hashToken(raw);
-    this.sessionsByHash.set(tokenHash, {
+    await this.store.createSession({
       id: randomUUID(),
       userId,
       tokenHash,
@@ -1774,14 +1808,14 @@ export class DidadiService {
 
   // --- Attachments ---
 
-  uploadAttachment(
+  async uploadAttachment(
     actor: User,
     workspaceId: string,
     filename: string,
     contentType: string,
     buffer: Buffer,
-  ): Attachment {
-    this.requireHumanMember(actor.id, workspaceId);
+  ): Promise<Attachment> {
+    await this.requireHumanMember(actor.id, workspaceId);
     const maxBytes = 5 * 1024 * 1024;
     if (buffer.length > maxBytes) {
       throw new AppError(413, 'ATTACHMENT_TOO_LARGE', 'Attachment exceeds maximum allowed size of 5 MiB.');
@@ -1803,8 +1837,8 @@ export class DidadiService {
       sha256,
       createdAt: new Date().toISOString(),
     };
-    this.attachments.set(attachment.id, attachment);
-    this.recordAudit(workspaceId, 'human', actor.id, 'attachment.upload', 'attachment', attachment.id, {
+    await this.store.createAttachment(attachment);
+    await this.recordAudit(workspaceId, 'human', actor.id, 'attachment.upload', 'attachment', attachment.id, {
       filename: attachment.filename,
       byteSize: attachment.byteSize,
       sha256: attachment.sha256,
@@ -1812,13 +1846,13 @@ export class DidadiService {
     return attachment;
   }
 
-  getAttachment(
+  async getAttachment(
     actor: User,
     workspaceId: string,
     attachmentId: string,
-  ): { attachment: Attachment; buffer: Buffer } {
-    this.requireHumanMember(actor.id, workspaceId);
-    const attachment = this.attachments.get(attachmentId);
+  ): Promise<{ attachment: Attachment; buffer: Buffer }> {
+    await this.requireHumanMember(actor.id, workspaceId);
+    const attachment = await this.store.getAttachment(attachmentId);
     if (!attachment || attachment.workspaceId !== workspaceId) {
       throw new AppError(404, 'ATTACHMENT_NOT_FOUND', 'Attachment not found in this workspace.');
     }
@@ -1830,56 +1864,51 @@ export class DidadiService {
     return { attachment, buffer };
   }
 
-  private addMemberRecord(record: MemberRecord): void {
-    this.members.set(record.id, record);
+  private async addMemberRecord(record: MemberRecord): Promise<void> {
+    await this.store.addMember(record);
   }
 
-  private findHumanMember(userId: string, workspaceId: string): MemberRecord | undefined {
-    for (const m of this.members.values()) {
-      if (m.workspaceId === workspaceId && m.kind === 'human' && m.userId === userId) {
-        return m;
-      }
-    }
-    return undefined;
+  private async findHumanMember(userId: string, workspaceId: string): Promise<MemberRecord | null> {
+    return this.store.findMember(workspaceId, { userId });
   }
 
-  private requireHumanMember(userId: string, workspaceId: string): MemberRecord {
-    const member = this.findHumanMember(userId, workspaceId);
+  private async requireHumanMember(userId: string, workspaceId: string): Promise<MemberRecord> {
+    const member = await this.findHumanMember(userId, workspaceId);
     if (!member) {
       throw new AppError(403, 'FORBIDDEN', 'You are not a member of this workspace.');
     }
     return member;
   }
 
-  private requireRole(userId: string, workspaceId: string, roles: WorkspaceRole[]): MemberRecord {
-    const member = this.requireHumanMember(userId, workspaceId);
+  private async requireRole(userId: string, workspaceId: string, roles: WorkspaceRole[]): Promise<MemberRecord> {
+    const member = await this.requireHumanMember(userId, workspaceId);
     if (!roles.includes(member.role)) {
       throw new AppError(403, 'FORBIDDEN', 'Insufficient workspace role for this action.');
     }
     return member;
   }
 
-  private requireWriter(userId: string, workspaceId: string): MemberRecord {
+  private async requireWriter(userId: string, workspaceId: string): Promise<MemberRecord> {
     return this.requireRole(userId, workspaceId, ['owner', 'admin', 'member']);
   }
 
-  private requireRoom(workspaceId: string, roomId: string): Room {
-    const room = this.rooms.get(roomId);
+  private async requireRoom(workspaceId: string, roomId: string): Promise<Room> {
+    const room = await this.store.getRoom(roomId);
     if (!room || room.workspaceId !== workspaceId) {
       throw new AppError(404, 'ROOM_NOT_FOUND', 'Room not found in workspace.');
     }
     return room;
   }
 
-  private requireDocument(workspaceId: string, documentId: string): DocumentSummary {
-    const doc = this.documents.get(documentId);
+  private async requireDocument(workspaceId: string, documentId: string): Promise<DocumentSummary> {
+    const doc = await this.store.getDocument(documentId);
     if (!doc || doc.workspaceId !== workspaceId) {
       throw new AppError(404, 'DOCUMENT_NOT_FOUND', 'Document not found in workspace.');
     }
     return doc;
   }
 
-  private recordAudit(
+  private async recordAudit(
     workspaceId: string,
     actorKind: MemberKind,
     actorId: string,
@@ -1887,8 +1916,8 @@ export class DidadiService {
     targetType: string,
     targetId: string,
     details: Record<string, unknown>,
-  ): void {
-    this.auditEvents.push({
+  ): Promise<void> {
+    await this.store.appendAuditEvent({
       id: randomUUID(),
       workspaceId,
       actorKind,
@@ -1928,9 +1957,9 @@ export class DidadiService {
     };
   }
 
-  private toPublicMember(rec: MemberRecord): WorkspaceMember {
+  private async toPublicMember(rec: MemberRecord): Promise<WorkspaceMember> {
     if (rec.kind === 'human' && rec.userId) {
-      const user = this.users.get(rec.userId);
+      const user = await this.store.getUser(rec.userId);
       return {
         id: rec.id,
         workspaceId: rec.workspaceId,
@@ -1944,7 +1973,7 @@ export class DidadiService {
         joinedAt: rec.joinedAt,
       };
     }
-    const agent = rec.agentId ? this.agents.get(rec.agentId) : undefined;
+    const agent = rec.agentId ? await this.store.getAgent(rec.agentId) : undefined;
     const pubAgent = agent ? this.toPublicAgent(agent) : null;
     return {
       id: rec.id,
@@ -1982,14 +2011,19 @@ export class DidadiService {
     };
   }
 
-  createGitRepoBinding(
+  // --- Git Repo Bindings ---
+
+  async createGitRepoBinding(
     actor: User,
     workspaceId: string,
     input: CreateGitRepoBinding,
-  ): GitRepoBinding {
-    this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
+  ): Promise<GitRepoBinding> {
+    await this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
+
     const id = randomUUID();
     const now = new Date().toISOString();
+    const tokenHash = input.secretToken ? hashToken(input.secretToken) : undefined;
+
     const record: GitRepoBindingRecord = {
       id,
       workspaceId,
@@ -1998,13 +2032,14 @@ export class DidadiService {
       provider: input.provider,
       defaultBranch: input.defaultBranch,
       authType: input.authType,
-      tokenHash: input.secretToken ? hashToken(input.secretToken) : undefined,
+      tokenHash,
       createdBy: actor.id,
       createdAt: now,
       updatedAt: now,
     };
-    this.gitRepoBindings.set(id, record);
-    this.recordAudit(workspaceId, 'human', actor.id, 'repo.bind', 'git_repo_binding', id, {
+
+    await this.store.createGitRepoBinding(record);
+    await this.recordAudit(workspaceId, 'human', actor.id, 'repo.bind', 'git_repo_binding', id, {
       name: input.name,
       remoteUrl: input.remoteUrl,
       provider: input.provider,
@@ -2012,15 +2047,14 @@ export class DidadiService {
       authType: input.authType,
       hasSecret: Boolean(input.secretToken),
     });
+
     return this.toPublicGitRepoBinding(record);
   }
 
-  listGitRepoBindings(actor: User, workspaceId: string): GitRepoBinding[] {
-    this.requireHumanMember(actor.id, workspaceId);
-    return [...this.gitRepoBindings.values()]
-      .filter((r) => r.workspaceId === workspaceId)
-      .map((r) => this.toPublicGitRepoBinding(r))
-      .sort((a, b) => a.name.localeCompare(b.name));
+  async listGitRepoBindings(actor: User, workspaceId: string): Promise<GitRepoBinding[]> {
+    await this.requireHumanMember(actor.id, workspaceId);
+    const repos = await this.store.listGitRepoBindings(workspaceId);
+    return repos.map((r) => this.toPublicGitRepoBinding(r));
   }
 
   async resolveCodeCitation(
@@ -2029,10 +2063,10 @@ export class DidadiService {
     repoId: string,
     input: ResolveCitationInput,
   ): Promise<CodeCitation> {
-    this.requireHumanMember(actor.id, workspaceId);
-    const repo = this.gitRepoBindings.get(repoId);
+    await this.requireHumanMember(actor.id, workspaceId);
+    const repo = await this.store.getGitRepoBinding(repoId);
     if (!repo || repo.workspaceId !== workspaceId) {
-      throw new AppError(404, 'REPO_NOT_FOUND', 'Repository binding not found in this workspace');
+      throw new AppError(404, 'REPO_NOT_FOUND', 'Git repository binding not found in workspace');
     }
 
     const cleanPath = input.path.trim().replace(/^\/+/, '');
@@ -2086,19 +2120,23 @@ export class DidadiService {
     };
   }
 
-  listGitRepoBindingsAsAgent(agent: Agent): GitRepoBinding[] {
-    return [...this.gitRepoBindings.values()]
-      .filter((r) => r.workspaceId === agent.workspaceId && this.hasRepoGrant(agent.workspaceId, agent.id, r.id))
-      .map((r) => this.toPublicGitRepoBinding(r))
-      .sort((a, b) => a.name.localeCompare(b.name));
+  async listGitRepoBindingsAsAgent(agent: Agent): Promise<GitRepoBinding[]> {
+    const repos = await this.store.listGitRepoBindings(agent.workspaceId);
+    const granted: GitRepoBinding[] = [];
+    for (const r of repos) {
+      if (await this.hasRepoGrant(agent.workspaceId, agent.id, r.id)) {
+        granted.push(this.toPublicGitRepoBinding(r));
+      }
+    }
+    return granted.sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  getGitRepoBindingAsAgent(agent: Agent, repoId: string): GitRepoBinding {
-    const repo = this.gitRepoBindings.get(repoId);
+  async getGitRepoBindingAsAgent(agent: Agent, repoId: string): Promise<GitRepoBinding> {
+    const repo = await this.store.getGitRepoBinding(repoId);
     if (!repo || repo.workspaceId !== agent.workspaceId) {
       throw new AppError(404, 'REPO_NOT_FOUND', 'Git repository binding not found in workspace');
     }
-    this.requireRepoGrant(agent.workspaceId, agent.id, repoId, undefined, 'read');
+    await this.requireRepoGrant(agent.workspaceId, agent.id, repoId, undefined, 'read');
     return this.toPublicGitRepoBinding(repo);
   }
 
@@ -2108,7 +2146,7 @@ export class DidadiService {
     rawPath: string,
     commitSha?: string,
   ): Promise<AgentRepoFile> {
-    const repo = this.gitRepoBindings.get(repoId);
+    const repo = await this.store.getGitRepoBinding(repoId);
     if (!repo || repo.workspaceId !== agent.workspaceId) {
       throw new AppError(404, 'REPO_NOT_FOUND', 'Git repository binding not found in workspace');
     }
@@ -2117,7 +2155,7 @@ export class DidadiService {
       throw new AppError(400, 'INVALID_PATH', 'Path must be a relative path within repository boundaries');
     }
 
-    this.requireRepoGrant(agent.workspaceId, agent.id, repoId, cleanPath, 'read');
+    await this.requireRepoGrant(agent.workspaceId, agent.id, repoId, cleanPath, 'read');
 
     const git = this.getGitStore(agent.workspaceId);
     try {
@@ -2140,17 +2178,17 @@ export class DidadiService {
     }
   }
 
-  private hasRepoGrant(
+  private async hasRepoGrant(
     workspaceId: string,
     agentId: string,
     repoId: string,
     filePath?: string,
     action: GrantAction = 'read',
-  ): boolean {
+  ): Promise<boolean> {
     const now = Date.now();
     const cleanPath = filePath ? filePath.trim().replace(/^\/+/, '') : undefined;
-    for (const grant of this.grants.values()) {
-      if (grant.workspaceId !== workspaceId || grant.agentId !== agentId) continue;
+    const grants = await this.store.listGrants(workspaceId, agentId);
+    for (const grant of grants) {
       if (grant.revokedAt) continue;
       if (grant.expiresAt && new Date(grant.expiresAt).getTime() <= now) continue;
       if (grant.scope !== 'repository') continue;
@@ -2193,14 +2231,15 @@ export class DidadiService {
     return false;
   }
 
-  private requireRepoGrant(
+  private async requireRepoGrant(
     workspaceId: string,
     agentId: string,
     repoId: string,
     filePath?: string,
     action: GrantAction = 'read',
-  ): void {
-    if (!this.hasRepoGrant(workspaceId, agentId, repoId, filePath, action)) {
+  ): Promise<void> {
+    const granted = await this.hasRepoGrant(workspaceId, agentId, repoId, filePath, action);
+    if (!granted) {
       const target = filePath ? `${repoId}:${filePath}` : repoId;
       throw new AppError(
         403,
