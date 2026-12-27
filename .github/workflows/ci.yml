@@ -31,3 +31,47 @@ jobs:
 
       - name: Run tests
         run: pnpm test
+
+  postgres-integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: didadi
+          POSTGRES_PASSWORD: didadi
+          POSTGRES_DB: didadi_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.21.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build packages & apps
+        run: pnpm build
+
+      - name: Run database migrations
+        env:
+          DATABASE_URL: postgresql://didadi:didadi@localhost:5432/didadi_test
+        run: pnpm --filter @didadi/server db:migrate
+
+      - name: Run server tests against PostgreSQL
+        env:
+          DATABASE_URL: postgresql://didadi:didadi@localhost:5432/didadi_test
+        run: pnpm --filter @didadi/server test

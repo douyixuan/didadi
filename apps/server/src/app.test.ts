@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import pg from 'pg';
 import { DidadiAgentClient, DidadiAgentError } from '@didadi/agent-sdk';
 import { createServer } from './app.js';
 import { loadConfig } from './config.js';
@@ -13,12 +14,20 @@ describe('Didadi v1 end-to-end vertical slice', () => {
 
   beforeEach(async () => {
     dataDir = await mkdtemp(join(tmpdir(), 'didadi-server-e2e-'));
+    if (process.env.DATABASE_URL) {
+      const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+      await pool.query(
+        'TRUNCATE TABLE agents, audit_events, document_comments, document_proposals, documents, git_repo_bindings, grants, messages, room_read_markers, rooms, sessions, tasks, users, workspace_members, workspaces CASCADE;',
+      );
+      await pool.end();
+    }
     const { app } = await createServer({
       port: 0,
       host: '127.0.0.1',
       nodeEnv: 'test',
       dataDir,
       corsOrigin: '*',
+      databaseUrl: process.env.DATABASE_URL,
     });
     const address = await app.listen({ port: 0, host: '127.0.0.1' });
     baseUrl = address;
