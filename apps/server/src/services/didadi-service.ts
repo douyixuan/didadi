@@ -98,6 +98,16 @@ export class DidadiService {
   private readonly hub: RealtimeHub;
   private readonly store: DidadiStore;
   private readonly gitStores = new Map<string, GitDocumentStore>();
+  private lastMessageTimestamp = 0;
+
+  private nextMessageTimestamp(): string {
+    let now = Date.now();
+    if (now <= this.lastMessageTimestamp) {
+      now = this.lastMessageTimestamp + 1;
+    }
+    this.lastMessageTimestamp = now;
+    return new Date(now).toISOString();
+  }
 
   constructor(options: DidadiServiceOptions) {
     this.dataDir = options.dataDir;
@@ -328,7 +338,7 @@ export class DidadiService {
       body: input.body,
       mentions: input.mentions,
       metadata: input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : null,
-      createdAt: new Date().toISOString(),
+      createdAt: this.nextMessageTimestamp(),
     };
     await this.store.createMessage(message, input.idempotencyKey);
 
@@ -548,9 +558,7 @@ export class DidadiService {
       msgs.push(msg);
     }
     // Sort by createdAt ascending for deterministic narrative order
-    msgs.sort(
-      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
-    );
+    msgs.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
     const docTitle = input.path.replace(/\.md$/, '').split('/').pop() ?? input.path;
     const formattedDate = new Date().toISOString().split('T')[0];
@@ -1520,7 +1528,7 @@ export class DidadiService {
         taskId: task.id,
         proposalId: input.outcome.proposalId,
       },
-      createdAt: now,
+      createdAt: this.nextMessageTimestamp(),
     };
     await this.store.createMessage(reply);
     this.hub.publish({ type: 'message.created', workspaceId: task.workspaceId, message: reply });
@@ -1626,7 +1634,7 @@ export class DidadiService {
       body: input.body,
       mentions: input.mentions,
       metadata: null,
-      createdAt: new Date().toISOString(),
+      createdAt: this.nextMessageTimestamp(),
     };
     await this.store.createMessage(message);
     this.hub.publish({ type: 'message.created', workspaceId: agent.workspaceId, message });
@@ -1729,7 +1737,7 @@ export class DidadiService {
       body: `${verb} \`${doc.path}\` @ \`${doc.headCommit.slice(0, 8)}\``,
       mentions: [],
       metadata,
-      createdAt: new Date().toISOString(),
+      createdAt: this.nextMessageTimestamp(),
     };
     await this.store.createMessage(msg);
     this.hub.publish({ type: 'message.created', workspaceId, message: msg });
