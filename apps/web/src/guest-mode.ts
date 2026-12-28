@@ -616,6 +616,17 @@ export const guestApi = {
     sourceMessageId?: string | null,
   ) => {
     const state = loadState();
+    const trimmedPath = path.trim();
+    const finalPath = trimmedPath.toLowerCase().endsWith('.md') ? trimmedPath : `${trimmedPath}.md`;
+    if (!finalPath || finalPath.toLowerCase() === '.md' || finalPath.length > 240 || finalPath.startsWith('/') || finalPath.includes('..')) {
+      throw new Error('Invalid document path: must be a relative path ending in .md (1..240 chars)');
+    }
+    const hasCollision = Object.values(state.documents).some(
+      (d) => d.summary.workspaceId === wsId && d.summary.path.toLowerCase() === finalPath.toLowerCase(),
+    );
+    if (hasCollision) {
+      throw new Error(`Document with path "${finalPath}" already exists in this workspace`);
+    }
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     const commitSha = fakeSha(`${id}:${now}`);
@@ -624,7 +635,7 @@ export const guestApi = {
       id,
       workspaceId: wsId,
       roomId: roomId ?? null,
-      path: path.endsWith('.md') ? path : `${path}.md`,
+      path: finalPath,
       headCommit: commitSha,
       headBlob: blobSha,
       sourceMessageId: sourceMessageId ?? null,
