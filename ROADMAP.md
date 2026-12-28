@@ -15,7 +15,7 @@ Didadi evolves in focused, verifiable milestones. Every feature must connect to 
 - [x] Stable Document IDs & database metadata index (decoupled from Git history scans)
 - [x] External Agent registration, capability declaration, scoped grants, durable leased task queue, progress reporting & cancellation
 - [x] Agent Document Proposals: branch/commit-backed diff review with human Accept / Reject
-- [ ] PostgreSQL Drizzle migrations & automated integration suite against real Postgres in CI
+- [x] PostgreSQL Drizzle migrations & automated integration suite against real Postgres in CI
 
 ## Phase 2 — Rich Collaborative Workspace
 *Daily-driver editing, search, attachments, and bidirectional traceability.*
