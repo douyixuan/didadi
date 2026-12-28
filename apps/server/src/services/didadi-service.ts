@@ -938,13 +938,22 @@ export class DidadiService {
     if (scope === 'all' || scope === 'documents') {
       const docs = await this.store.listDocuments(workspaceId);
       const git = this.getGitStore(workspaceId);
+      const pathMatches = await this.store.searchDocuments(workspaceId, needle, limit);
+      const pathMatchIds = new Set(pathMatches.map((d) => d.id));
 
-      for (const doc of docs) {
+      // Prioritize path matches first, followed by remaining workspace documents
+      const sortedDocs = [
+        ...docs.filter((d) => pathMatchIds.has(d.id)),
+        ...docs.filter((d) => !pathMatchIds.has(d.id)),
+      ];
+
+      for (const doc of sortedDocs) {
         try {
           const snap = await git.read(doc.path);
           const content = snap.content;
           const lowerContent = content.toLowerCase();
           const lowerPath = doc.path.toLowerCase();
+          const isPathMatch = pathMatchIds.has(doc.id) || lowerPath.includes(needle);
 
           if (lowerContent.includes(needle)) {
             const lines = content.split('\n');
@@ -969,7 +978,7 @@ export class DidadiService {
               snippet: matchedSnippet || content.slice(0, 100),
               updatedAt: doc.updatedAt,
             });
-          } else if (lowerPath.includes(needle)) {
+          } else if (isPathMatch) {
             matchingDocuments.push({
               type: 'document',
               documentId: doc.id,

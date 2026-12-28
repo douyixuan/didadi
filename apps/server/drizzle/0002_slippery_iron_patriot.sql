@@ -1,0 +1,2 @@
+CREATE INDEX "documents_path_fts_idx" ON "documents" USING gin (to_tsvector('english', "path"));--> statement-breakpoint
+CREATE INDEX "messages_body_fts_idx" ON "messages" USING gin (to_tsvector('english', "body"));

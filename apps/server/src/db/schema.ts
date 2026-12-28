@@ -9,6 +9,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 import type { MessageMetadata, TaskOutcome } from '@didadi/protocol';
 
 /**
@@ -121,6 +122,7 @@ export const messages = pgTable(
   (t) => [
     index('messages_room_created_idx').on(t.roomId, t.createdAt),
     uniqueIndex('messages_idempotency_idx').on(t.roomId, t.idempotencyKey),
+    index('messages_body_fts_idx').using('gin', sql`to_tsvector('english', ${t.body})`),
   ],
 );
 
@@ -140,7 +142,10 @@ export const documents = pgTable(
     }),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex('documents_workspace_path_idx').on(t.workspaceId, t.path)],
+  (t) => [
+    uniqueIndex('documents_workspace_path_idx').on(t.workspaceId, t.path),
+    index('documents_path_fts_idx').using('gin', sql`to_tsvector('english', ${t.path})`),
+  ],
 );
 
 export const documentProposals = pgTable(

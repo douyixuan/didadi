@@ -21,7 +21,7 @@ Didadi evolves in focused, verifiable milestones. Every feature must connect to 
 *Daily-driver editing, search, attachments, and bidirectional traceability.*
 
 - [ ] Rich block Markdown editor (Milkdown/ProseMirror) with per-block source preservation & local draft recovery
-- [ ] Full-text search across messages and Git Markdown documents (PostgreSQL FTS / `tsvector`)
+- [x] Full-text search across messages and Git Markdown documents (PostgreSQL FTS / `tsvector`)
 - [x] File attachments with server-side authorization and safe download headers
 - [x] Message quotes, unread markers & read receipts across devices
 - [x] "Create document from selected messages" with bidirectional source-thread links

@@ -220,6 +220,10 @@ describe('MemoryStore', () => {
     expect(await store.getDocument(docId)).toEqual(doc);
     expect(await store.getDocumentByPath(wsId, 'guides/intro.md')).toEqual(doc);
 
+    const docSearchResults = await store.searchDocuments(wsId, 'intro');
+    expect(docSearchResults).toHaveLength(1);
+    expect(docSearchResults[0]?.id).toBe(docId);
+
     await store.saveDocumentOp(wsId, 'op-1', {
       documentId: docId,
       commitSha: 'c'.repeat(40),

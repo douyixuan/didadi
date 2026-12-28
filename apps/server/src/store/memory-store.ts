@@ -254,6 +254,15 @@ export class MemoryStore implements DidadiStore {
       .sort((a, b) => a.path.localeCompare(b.path));
   }
 
+  async searchDocuments(workspaceId: string, query: string, limit = 20): Promise<DocumentSummary[]> {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return [];
+    return [...this.documents.values()]
+      .filter((d) => d.workspaceId === workspaceId && d.path.toLowerCase().includes(needle))
+      .slice(0, limit)
+      .map((d) => ({ ...d }));
+  }
+
   async createDocument(doc: DocumentSummary): Promise<void> {
     this.documents.set(doc.id, { ...doc });
   }

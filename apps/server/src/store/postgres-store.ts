@@ -1,4 +1,4 @@
-import { and, desc, eq, ilike, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import type {
@@ -476,18 +476,53 @@ export class PostgresStore implements DidadiStore {
     if (!needle) return [];
 
     const rows = await this.db
-      .select()
+      .select({
+        message: schema.messages,
+      })
       .from(schema.messages)
       .where(
         and(
           eq(schema.messages.workspaceId, workspaceId),
-          ilike(schema.messages.body, `%${needle}%`),
+          or(
+            sql`to_tsvector('english', ${schema.messages.body}) @@ plainto_tsquery('english', ${needle})`,
+            ilike(schema.messages.body, `%${needle}%`),
+          ),
         ),
       )
-      .orderBy(desc(schema.messages.createdAt))
+      .orderBy(
+        sql`ts_rank(to_tsvector('english', ${schema.messages.body}), plainto_tsquery('english', ${needle})) DESC`,
+        desc(schema.messages.createdAt),
+      )
       .limit(limit);
 
-    return rows.map((r) => this.mapMessage(r));
+    return rows.map((r) => this.mapMessage(r.message));
+  }
+
+  async searchDocuments(workspaceId: string, query: string, limit = 20): Promise<DocumentSummary[]> {
+    const needle = query.trim();
+    if (!needle) return [];
+
+    const rows = await this.db
+      .select({
+        document: schema.documents,
+      })
+      .from(schema.documents)
+      .where(
+        and(
+          eq(schema.documents.workspaceId, workspaceId),
+          or(
+            sql`to_tsvector('english', ${schema.documents.path}) @@ plainto_tsquery('english', ${needle})`,
+            ilike(schema.documents.path, `%${needle}%`),
+          ),
+        ),
+      )
+      .orderBy(
+        sql`ts_rank(to_tsvector('english', ${schema.documents.path}), plainto_tsquery('english', ${needle})) DESC`,
+        desc(schema.documents.updatedAt),
+      )
+      .limit(limit);
+
+    return rows.map((r) => this.mapDocument(r.document));
   }
 
   // --- Documents & Document Operations ---
