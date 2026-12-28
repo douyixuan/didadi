@@ -235,9 +235,7 @@ export const tasks = pgTable(
       .notNull()
       .references(() => rooms.id, { onDelete: 'cascade' }),
     threadRootId: uuid('thread_root_id'),
-    sourceMessageId: uuid('source_message_id')
-      .notNull()
-      .references(() => messages.id, { onDelete: 'cascade' }),
+    sourceMessageId: uuid('source_message_id').notNull(),
     agentId: uuid('agent_id')
       .notNull()
       .references(() => agents.id, { onDelete: 'cascade' }),
