@@ -361,21 +361,43 @@ export function App() {
     }
   }
 
-  function handleSelectSearchMessage(roomId: string, messageId: string) {
+  async function handleSelectSearchMessage(roomId: string, messageId: string, threadRootId?: string | null) {
     if (activeRoom?.id !== roomId) {
       const targetRoom = rooms.find((r) => r.id === roomId);
       if (targetRoom) setActiveRoom(targetRoom);
     }
     setMobileTab('room');
     setIsMobileDrawerOpen(false);
-    setTimeout(() => {
+
+    if (threadRootId) {
+      let rootMsg = messages.find((m) => m.id === threadRootId);
+      if (!rootMsg && activeWs) {
+        try {
+          const res = await api.listMessages(activeWs.id, roomId);
+          rootMsg = res.messages.find((m) => m.id === threadRootId);
+        } catch {
+          // ignore error
+        }
+      }
+      if (rootMsg) {
+        setActiveThreadRoot(rootMsg);
+      }
+    } else {
+      setActiveThreadRoot(null);
+    }
+
+    const highlightTarget = (retries = 3) => {
       const el = document.getElementById(`message-${messageId}`);
       if (el) {
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
         el.classList.add('ring-2', 'ring-indigo-500');
         setTimeout(() => el.classList.remove('ring-2', 'ring-indigo-500'), 2000);
+      } else if (retries > 0) {
+        setTimeout(() => highlightTarget(retries - 1), 150);
       }
-    }, 150);
+    };
+
+    setTimeout(() => highlightTarget(), 150);
   }
 
   function handleSelectSearchDocument(docId: string, _lineNumber?: number | null) {
@@ -1600,7 +1622,10 @@ export function App() {
                 )}
                 <div className="flex-1 space-y-3 overflow-y-auto p-4">
                   {/* Root message */}
-                  <div className="rounded-lg border border-indigo-700/60 bg-indigo-950/20 p-3 text-sm">
+                  <div
+                    id={`message-${activeThreadRoot.id}`}
+                    className="rounded-lg border border-indigo-700/60 bg-indigo-950/20 p-3 text-sm transition-all"
+                  >
                     <div className="flex items-center justify-between text-xs text-slate-400">
                       <span className="font-medium text-indigo-200">
                         {activeThreadRoot.senderName}{' '}
@@ -1645,7 +1670,8 @@ export function App() {
                   {threadReplies.map((m) => (
                       <div
                         key={m.id}
-                        className="rounded-lg border border-slate-800/80 bg-slate-900/70 p-3 text-sm"
+                        id={`message-${m.id}`}
+                        className="rounded-lg border border-slate-800/80 bg-slate-900/70 p-3 text-sm transition-all"
                       >
                         <div className="flex items-center justify-between text-xs text-slate-400">
                           <span className="font-medium text-slate-200">
