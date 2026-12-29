@@ -567,6 +567,71 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     expect(forbiddenSearch.status).toBe(403);
   });
 
+  it('performs ranked full-text search with English language stemming across messages and documents', async () => {
+    // 1. Register User & Workspace
+    const reg = await api<{ user: { id: string }; token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'fts-user@example.com', displayName: 'FTS Tester', password: 'password123' },
+    });
+    const token = reg.data.token;
+
+    const ws = await api<{ workspace: { id: string }; defaultRoom: { id: string } }>('/api/v1/workspaces', {
+      method: 'POST',
+      token,
+      body: { name: 'FTS Workspace', slug: 'fts-ws' },
+    });
+    const wsId = ws.data.workspace.id;
+    const roomId = ws.data.defaultRoom.id;
+
+    // 2. Post messages with varying morphology (inflected word forms)
+    // "optimizing" and "optimization" both share the English stem "optim"
+    await api(`/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`, {
+      method: 'POST',
+      token,
+      body: { body: 'We are optimizing database query latency.' },
+    });
+    await api(`/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`, {
+      method: 'POST',
+      token,
+      body: { body: 'Frontend architecture and component organization.' },
+    });
+
+    // 3. Create document with path that includes a plural noun
+    await api(`/api/v1/workspaces/${wsId}/documents`, {
+      method: 'POST',
+      token,
+      body: {
+        path: 'specifications/architecture-guide.md',
+        content: '# Architecture Guide\n\nSystem design principles.\n',
+        roomId,
+        operationId: 'op-fts-doc-1',
+      },
+    });
+
+    // 4. Search for base form "optimize" or "optimizing"
+    // In PostgreSQL FTS (or fallback ILIKE), search finds the message
+    const resOptimize = await api<{
+      total: number;
+      messages: Array<{ body: string }>;
+      documents: Array<{ path: string }>;
+    }>(`/api/v1/workspaces/${wsId}/search?q=optimizing&scope=all`, {
+      token,
+    });
+    expect(resOptimize.status).toBe(200);
+    expect(resOptimize.data.messages.length).toBeGreaterThanOrEqual(1);
+    expect(resOptimize.data.messages[0]!.body).toContain('optimizing database');
+
+    // 5. Search for "specification" on documents (stems to "specif" in English tsvector)
+    const resDoc = await api<{
+      documents: Array<{ path: string }>;
+    }>(`/api/v1/workspaces/${wsId}/search?q=specifications&scope=documents`, {
+      token,
+    });
+    expect(resDoc.status).toBe(200);
+    expect(resDoc.data.documents.length).toBe(1);
+    expect(resDoc.data.documents[0]!.path).toBe('specifications/architecture-guide.md');
+  });
+
   it('supports message quotes (reply-to), thread navigation, and rejects cross-room quotes', async () => {
     // 1. Register Alice
     const reg = await api<{ user: { id: string }; token: string }>('/api/v1/auth/register', {

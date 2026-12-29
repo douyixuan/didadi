@@ -135,6 +135,11 @@ export interface DidadiStore {
   getDocument(id: string): Promise<DocumentSummary | null>;
   getDocumentByPath(workspaceId: string, path: string): Promise<DocumentSummary | null>;
   listDocuments(workspaceId: string): Promise<DocumentSummary[]>;
+  searchDocuments(
+    workspaceId: string,
+    query: string,
+    limit?: number,
+  ): Promise<DocumentSummary[]>;
   createDocument(doc: DocumentSummary): Promise<void>;
   updateDocument(doc: DocumentSummary): Promise<void>;
   deleteDocument(id: string): Promise<void>;

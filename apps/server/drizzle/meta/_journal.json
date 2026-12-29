@@ -15,6 +15,13 @@
       "when": 1798408282045,
       "tag": "0001_lean_dormammu",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798488940096,
+      "tag": "0002_slippery_iron_patriot",
+      "breakpoints": true
     }
   ]
 }
