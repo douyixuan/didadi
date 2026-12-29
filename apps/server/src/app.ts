@@ -188,6 +188,13 @@ export async function createServer(config: ServerConfig): Promise<{
     return { ok: true };
   });
 
+  app.post('/api/v1/auth/rotate', async (req) => {
+    const token = bearerToken(req);
+    if (!token) throw new AppError(401, 'UNAUTHORIZED', 'Authentication required.');
+    return await service.rotateSession(token);
+  });
+
+
   app.get('/api/v1/auth/me', async (req) => {
     const user = await service.authenticateUser(bearerToken(req));
     return { user };
@@ -528,6 +535,15 @@ export async function createServer(config: ServerConfig): Promise<{
       return { agent: await service.revokeAgent(user, req.params.workspaceId, req.params.agentId) };
     },
   );
+
+  app.post<{ Params: { workspaceId: string; agentId: string } }>(
+    '/api/v1/workspaces/:workspaceId/agents/:agentId/rotate-token',
+    async (req) => {
+      const user = await service.authenticateUser(bearerToken(req));
+      return await service.rotateAgentToken(user, req.params.workspaceId, req.params.agentId);
+    },
+  );
+
 
   app.get<{ Params: { workspaceId: string } }>('/api/v1/workspaces/:workspaceId/grants', async (req) => {
     const user = await service.authenticateUser(bearerToken(req));

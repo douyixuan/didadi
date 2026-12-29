@@ -59,6 +59,16 @@ export class DidadiAgentClient {
     this.WebSocketImpl = options.WebSocketImpl;
   }
 
+  withToken(newToken: string): DidadiAgentClient {
+    return new DidadiAgentClient({
+      baseUrl: this.baseUrl,
+      token: newToken,
+      fetchImpl: this.fetchImpl,
+      WebSocketImpl: this.WebSocketImpl,
+    });
+  }
+
+
   async whoami(): Promise<Agent> {
     return this.request<Agent>('GET', '/api/v1/agent/me');
   }

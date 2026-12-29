@@ -1647,6 +1647,137 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     });
     expect(oversizedRes.status).toBe(413);
   });
+
+  it('rotates user session token atomically (closes #175)', async () => {
+    // 1. Register user
+    const reg = await api<{ token: string; user: { id: string } }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: {
+        email: 'rotate.user@example.com',
+        displayName: 'Rotate User',
+        password: 'password12345',
+      },
+    });
+    expect(reg.status).toBe(201);
+    const oldToken = reg.data.token;
+
+    // Verify old token works
+    const me1 = await api<{ user: { id: string } }>('/api/v1/auth/me', { token: oldToken });
+    expect(me1.status).toBe(200);
+
+    // 2. Rotate session
+    const rotateRes = await api<{ token: string; user: { id: string } }>('/api/v1/auth/rotate', {
+      method: 'POST',
+      token: oldToken,
+    });
+    expect(rotateRes.status).toBe(200);
+    const newToken = rotateRes.data.token;
+    expect(newToken).not.toBe(oldToken);
+
+    // 3. Old token should now be rejected with 401
+    const oldCheck = await api('/api/v1/auth/me', { token: oldToken });
+    expect(oldCheck.status).toBe(401);
+
+    // 4. New token should authenticate user successfully
+    const me2 = await api<{ user: { id: string } }>('/api/v1/auth/me', { token: newToken });
+    expect(me2.status).toBe(200);
+    expect(me2.data.user.id).toBe(reg.data.user.id);
+  });
+
+  it('rotates agent secret token with admin authorization and audit logging (closes #175)', async () => {
+    // 1. Create workspace with owner and member
+    const ownerRes = await api<{ token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'owner.rotate@example.com', displayName: 'Owner', password: 'password12345' },
+    });
+    const ownerToken = ownerRes.data.token;
+
+    const wsRes = await api<{ workspace: { id: string } }>('/api/v1/workspaces', {
+      method: 'POST',
+      token: ownerToken,
+      body: { name: 'Rotate Agent WS', slug: 'rotate-agent-ws' },
+    });
+    const wsId = wsRes.data.workspace.id;
+
+    const memberRes = await api<{ token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'member.rotate@example.com', displayName: 'Member', password: 'password12345' },
+    });
+    const memberToken = memberRes.data.token;
+    await api(`/api/v1/workspaces/${wsId}/members`, {
+      method: 'POST',
+      token: ownerToken,
+      body: { email: 'member.rotate@example.com', role: 'member' },
+    });
+
+    // 2. Register agent
+    const regAgentRes = await api<{ agent: { id: string }; token: string }>(
+      `/api/v1/workspaces/${wsId}/agents`,
+      {
+        method: 'POST',
+        token: ownerToken,
+        body: { name: 'WorkerBot', description: 'Test bot', capabilities: ['docs'] },
+      },
+    );
+    expect(regAgentRes.status).toBe(201);
+    const agentId = regAgentRes.data.agent.id;
+    const oldAgentToken = regAgentRes.data.token;
+
+    const oldAgent = new DidadiAgentClient({
+      baseUrl,
+      token: oldAgentToken,
+      fetchImpl: fetch,
+    });
+    const who1 = await oldAgent.whoami();
+    expect(who1.id).toBe(agentId);
+
+    // 3. Normal member cannot rotate agent token (403)
+    const unauthorizedRotate = await api(
+      `/api/v1/workspaces/${wsId}/agents/${agentId}/rotate-token`,
+      { method: 'POST', token: memberToken },
+    );
+    expect(unauthorizedRotate.status).toBe(403);
+
+    // 4. Owner rotates agent token
+    const rotateRes = await api<{ agent: { id: string }; token: string }>(
+      `/api/v1/workspaces/${wsId}/agents/${agentId}/rotate-token`,
+      { method: 'POST', token: ownerToken },
+    );
+    expect(rotateRes.status).toBe(200);
+    const newAgentToken = rotateRes.data.token;
+    expect(newAgentToken).not.toBe(oldAgentToken);
+
+    // 5. Old agent token is immediately rejected
+    await expect(oldAgent.whoami()).rejects.toThrow();
+
+    // 6. New agent token functions via withToken
+    const newAgent = oldAgent.withToken(newAgentToken);
+    const who2 = await newAgent.whoami();
+    expect(who2.id).toBe(agentId);
+
+    // 7. Verify audit event was recorded
+    const auditRes = await api<{ events: Array<{ action: string; targetId: string }> }>(
+      `/api/v1/workspaces/${wsId}/audit`,
+      { token: ownerToken },
+    );
+    expect(auditRes.status).toBe(200);
+    const rotateAudit = auditRes.data.events.find(
+      (e) => e.action === 'agent.token_rotated' && e.targetId === agentId,
+    );
+    expect(rotateAudit).toBeDefined();
+
+    // 8. Cannot rotate token of a revoked agent (400)
+    await api(`/api/v1/workspaces/${wsId}/agents/${agentId}`, {
+      method: 'DELETE',
+      token: ownerToken,
+    });
+    const rotateRevoked = await api(
+      `/api/v1/workspaces/${wsId}/agents/${agentId}/rotate-token`,
+      { method: 'POST', token: ownerToken },
+    );
+    expect(rotateRevoked.status).toBe(400);
+  });
 });
+
 
 
