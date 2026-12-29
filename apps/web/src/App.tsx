@@ -305,21 +305,30 @@ export function App() {
     if (!activeWs) return;
     const path = prompt('Markdown path (e.g. docs/spec.md):', 'docs/spec.md');
     if (!path) return;
-    const { document } = await api.createDocument(
-      activeWs.id,
-      path,
-      `# ${path.replace(/\.md$/, '')}\n\n`,
-      activeRoom?.id,
-    );
-    setActiveDoc(document);
-    setDraft(document.content);
-    setConflictDetails(null);
-    setPreviewRevision(null);
-    setPreviewContent(null);
-    setShowDiff(false);
-    setStashedDraft(null);
-    const { revisions } = await api.documentHistory(activeWs.id, document.id);
-    setHistory(revisions);
+    try {
+      const { document } = await api.createDocument(
+        activeWs.id,
+        path,
+        `# ${path.replace(/\.md$/, '')}\n\n`,
+        activeRoom?.id,
+      );
+      setDocuments((prev) => {
+        if (prev.some((d) => d.id === document.id)) return prev;
+        return [...prev, document].sort((a, b) => a.path.localeCompare(b.path));
+      });
+      setActiveDoc(document);
+      setDraft(document.content);
+      setConflictDetails(null);
+      setPreviewRevision(null);
+      setPreviewContent(null);
+      setShowDiff(false);
+      setStashedDraft(null);
+      const { revisions } = await api.documentHistory(activeWs.id, document.id);
+      setHistory(revisions);
+      setError(null);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to create document');
+    }
   }
 
   async function handleEnterGuestMode() {
