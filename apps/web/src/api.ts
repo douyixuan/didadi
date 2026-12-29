@@ -1,7 +1,10 @@
 import type {
   Agent,
   Attachment,
+  AuditEvent,
+  AuditQuery,
   DocumentComment,
+
   DocumentProposal,
   DocumentRevision,
   DocumentSnapshot,
@@ -368,7 +371,20 @@ export const api = {
       : req<SearchResults>(
           `/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(q)}&scope=${encodeURIComponent(scope)}&limit=${limit}`,
         ),
+
+  listAuditEvents: (wsId: string, query?: Partial<AuditQuery>) => {
+    if (isGuestMode()) {
+      return guestApi.listAuditEvents(wsId, query);
+    }
+    const params = new URLSearchParams();
+    if (query?.action) params.set('action', query.action);
+    if (query?.actorKind) params.set('actorKind', query.actorKind);
+    if (query?.limit) params.set('limit', String(query.limit));
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return req<{ events: AuditEvent[] }>(`/api/v1/workspaces/${wsId}/audit${qs}`);
+  },
 };
+
 
 export function connectRealtime(
   workspaceId: string,

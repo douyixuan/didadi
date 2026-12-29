@@ -5,7 +5,9 @@ import type {
   DocumentProposal,
   DocumentSummary,
   Grant,
+  MemberKind,
   Message,
+
   Room,
   Workspace,
   WorkspaceRole,
@@ -450,12 +452,23 @@ export class MemoryStore implements DidadiStore {
     this.auditEvents.push({ ...event });
   }
 
-  async listAuditEvents(workspaceId: string, limit = 100): Promise<AuditEvent[]> {
+  async listAuditEvents(
+    workspaceId: string,
+    limitOrOptions?: number | { limit?: number; action?: string; actorKind?: MemberKind },
+  ): Promise<AuditEvent[]> {
+    const opts = typeof limitOrOptions === 'number' ? { limit: limitOrOptions } : (limitOrOptions ?? {});
+    const limit = opts.limit ?? 100;
     return this.auditEvents
-      .filter((e) => e.workspaceId === workspaceId)
+      .filter((e) => {
+        if (e.workspaceId !== workspaceId) return false;
+        if (opts.action && e.action !== opts.action) return false;
+        if (opts.actorKind && e.actorKind !== opts.actorKind) return false;
+        return true;
+      })
       .slice(-limit)
       .map((e) => ({ ...e }));
   }
+
 
   async getGitRepoBinding(id: string): Promise<GitRepoBindingRecord | null> {
     const b = this.gitRepoBindings.get(id);

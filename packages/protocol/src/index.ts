@@ -506,6 +506,14 @@ export const AuditEventSchema = z.object({
 });
 export type AuditEvent = z.infer<typeof AuditEventSchema>;
 
+export const AuditQuerySchema = z.object({
+  action: z.string().trim().min(1).optional(),
+  actorKind: MemberKindSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+export type AuditQuery = z.infer<typeof AuditQuerySchema>;
+
+
 // --- Realtime WebSocket Events ---
 
 export const RealtimeEventSchema = z.discriminatedUnion('type', [

@@ -1,7 +1,10 @@
 import type {
   Agent,
   Attachment,
+  AuditEvent,
+  AuditQuery,
   DocumentComment,
+
   DocumentProposal,
   DocumentRevision,
   DocumentSearchResult,
@@ -47,7 +50,9 @@ interface GuestState {
   tasks: Task[];
   readMarkers?: Record<string, string>;
   attachments?: Record<string, { attachment: Attachment; contentBase64: string }>;
+  auditEvents?: AuditEvent[];
 }
+
 
 const listeners = new Set<(ev: RealtimeEvent) => void>();
 
@@ -341,8 +346,55 @@ When anchored lines change in a later commit, open comments automatically transi
         updatedAt: now,
       },
     ],
+    auditEvents: [
+      {
+        id: '00000000-0000-4000-8000-000000000080',
+        workspaceId: wsId,
+        actorKind: 'human',
+        actorId: userId,
+        action: 'workspace.created',
+        targetType: 'workspace',
+        targetId: wsId,
+        details: { name: 'Acme Corp', slug: 'acme' },
+        createdAt: earlier,
+      },
+      {
+        id: '00000000-0000-4000-8000-000000000081',
+        workspaceId: wsId,
+        actorKind: 'human',
+        actorId: userId,
+        action: 'agent.registered',
+        targetType: 'agent',
+        targetId: agentId,
+        details: { name: 'DocReviewer' },
+        createdAt: earlier,
+      },
+      {
+        id: '00000000-0000-4000-8000-000000000082',
+        workspaceId: wsId,
+        actorKind: 'human',
+        actorId: userId,
+        action: 'grant.created',
+        targetType: 'grant',
+        targetId: '00000000-0000-4000-8000-000000000090',
+        details: { scope: 'document', resource: 'docs/', actions: ['read', 'propose'] },
+        createdAt: earlier,
+      },
+      {
+        id: '00000000-0000-4000-8000-000000000083',
+        workspaceId: wsId,
+        actorKind: 'agent',
+        actorId: agentId,
+        action: 'proposal.submitted',
+        targetType: 'proposal',
+        targetId: proposalId,
+        details: { summary: 'Clarify @didadi/agent-sdk and human Proposal review flow' },
+        createdAt: now,
+      },
+    ],
   };
 }
+
 
 function loadState(): GuestState {
   let raw = localStorage.getItem(GUEST_STATE_KEY);
@@ -1168,4 +1220,17 @@ export const guestApi = {
     if (!rec) throw new Error('Attachment not found');
     return rec;
   },
+
+  listAuditEvents: async (wsId: string, query?: Partial<AuditQuery>) => {
+    const state = loadState();
+    const events = (state.auditEvents || []).filter((e) => {
+      if (e.workspaceId !== wsId) return false;
+      if (query?.action && e.action !== query.action) return false;
+      if (query?.actorKind && e.actorKind !== query.actorKind) return false;
+      return true;
+    });
+    const limit = query?.limit ?? 50;
+    return { events: events.slice(-limit) };
+  },
 };
+

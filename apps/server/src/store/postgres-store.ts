@@ -1052,11 +1052,24 @@ export class PostgresStore implements DidadiStore {
     });
   }
 
-  async listAuditEvents(workspaceId: string, limit = 100): Promise<AuditEvent[]> {
+  async listAuditEvents(
+    workspaceId: string,
+    limitOrOptions?: number | { limit?: number; action?: string; actorKind?: MemberKind },
+  ): Promise<AuditEvent[]> {
+    const opts = typeof limitOrOptions === 'number' ? { limit: limitOrOptions } : (limitOrOptions ?? {});
+    const limit = opts.limit ?? 100;
+    const conditions = [eq(schema.auditEvents.workspaceId, workspaceId)];
+    if (opts.action) {
+      conditions.push(eq(schema.auditEvents.action, opts.action));
+    }
+    if (opts.actorKind) {
+      conditions.push(eq(schema.auditEvents.actorKind, opts.actorKind));
+    }
+
     const rows = await this.db
       .select()
       .from(schema.auditEvents)
-      .where(eq(schema.auditEvents.workspaceId, workspaceId))
+      .where(and(...conditions))
       .orderBy(desc(schema.auditEvents.createdAt))
       .limit(limit);
 
@@ -1069,10 +1082,10 @@ export class PostgresStore implements DidadiStore {
       targetType: row.targetType,
       targetId: row.targetId,
       details: row.details as Record<string, unknown>,
-      
       createdAt: row.createdAt.toISOString(),
     }));
   }
+
 
   // --- Git Repo Bindings ---
 

@@ -21,8 +21,10 @@ import {
   Save,
   Search,
   Send,
+  Shield,
   X,
 } from 'lucide-react';
+
 import type {
   Agent,
   Attachment,
@@ -50,6 +52,8 @@ import {
 import { clearDraft, loadDraft, saveDraft, type DocumentDraft } from './drafts.js';
 import { computeLineDiff, type DiffLine } from './diff.js';
 import { SearchDialog } from './components/SearchDialog.js';
+import { AuditLogDialog } from './components/AuditLogDialog.js';
+
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -108,6 +112,8 @@ export function App() {
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<'room' | 'document'>('room');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [isAuditLogOpen, setIsAuditLogOpen] = useState(false);
+
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
@@ -887,7 +893,18 @@ export function App() {
             <span className="hidden sm:inline">Search</span>
             <kbd className="hidden sm:inline rounded bg-slate-800 px-1 py-0.5 text-[10px] text-slate-400 font-mono">⌘K</kbd>
           </button>
+          <button
+            type="button"
+            onClick={() => setIsAuditLogOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-300 hover:border-slate-500 hover:text-white transition"
+            title="View workspace audit log"
+            aria-label="View workspace audit log"
+          >
+            <Shield className="h-3.5 w-3.5 text-slate-400" />
+            <span className="hidden sm:inline">Audit Log</span>
+          </button>
         </div>
+
         <div className="flex items-center gap-3 text-sm text-slate-300">
           <span>{user.displayName}</span>
           <button
@@ -2176,6 +2193,14 @@ export function App() {
         onSelectMessage={handleSelectSearchMessage}
         onSelectDocument={handleSelectSearchDocument}
       />
+
+      {/* Workspace Audit Log Modal */}
+      <AuditLogDialog
+        isOpen={isAuditLogOpen}
+        onClose={() => setIsAuditLogOpen(false)}
+        workspaceId={activeWs?.id}
+      />
     </div>
   );
 }
+
