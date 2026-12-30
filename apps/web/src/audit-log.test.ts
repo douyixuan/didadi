@@ -62,4 +62,65 @@ describe('Audit Log Explorer (Guest Mode)', () => {
     const limited = await guestApi.listAuditEvents(wsId, { limit: 2 });
     expect(limited.events.length).toBe(2);
   });
+
+  it('records proposal.accepted and proposal.rejected in workspace audit log (closes #179)', async () => {
+    const wsRes = await guestApi.listWorkspaces();
+    const wsId = wsRes.workspaces[0]!.id;
+
+    // 1. Initial seeded state: only proposal.submitted exists
+    const initialEvents = await guestApi.listAuditEvents(wsId);
+    expect(initialEvents.events.some((e) => e.action === 'proposal.accepted')).toBe(false);
+    expect(initialEvents.events.some((e) => e.action === 'proposal.rejected')).toBe(false);
+
+    // 2. Reject the initial sample proposal
+    const proposals = await guestApi.listProposals(wsId);
+    const sampleProposal = proposals.proposals[0]!;
+    expect(sampleProposal.status).toBe('open');
+
+    await guestApi.rejectProposal(wsId, sampleProposal.id);
+
+    // Verify rejection audit event exists with correct metadata
+    const afterReject = await guestApi.listAuditEvents(wsId);
+    const rejectEvent = afterReject.events.find((e) => e.action === 'proposal.rejected');
+    expect(rejectEvent).toBeDefined();
+    expect(rejectEvent?.actorKind).toBe('human');
+    expect(rejectEvent?.targetType).toBe('proposal');
+    expect(rejectEvent?.targetId).toBe(sampleProposal.id);
+    expect(rejectEvent?.details?.documentId).toBe(sampleProposal.documentId);
+    expect(rejectEvent?.details?.summary).toBe(sampleProposal.summary);
+
+    // Verify filtering specifically for proposal.rejected
+    const filteredReject = await guestApi.listAuditEvents(wsId, { action: 'proposal.rejected' });
+    expect(filteredReject.events.length).toBe(1);
+    expect(filteredReject.events[0]?.id).toBe(rejectEvent?.id);
+
+    // 3. Reset demo restores clean seeded state
+    resetGuestState();
+    const afterReset = await guestApi.listAuditEvents(wsId);
+    expect(afterReset.events.some((e) => e.action === 'proposal.rejected')).toBe(false);
+
+    // 4. Accept the restored sample proposal
+    const restoredProposals = await guestApi.listProposals(wsId);
+    const restoredProposal = restoredProposals.proposals[0]!;
+    expect(restoredProposal.status).toBe('open');
+
+    const acceptRes = await guestApi.acceptProposal(wsId, restoredProposal.id);
+    expect(acceptRes.proposal.status).toBe('accepted');
+
+    // Verify accept audit event exists with correct metadata
+    const afterAccept = await guestApi.listAuditEvents(wsId);
+    const acceptEvent = afterAccept.events.find((e) => e.action === 'proposal.accepted');
+    expect(acceptEvent).toBeDefined();
+    expect(acceptEvent?.actorKind).toBe('human');
+    expect(acceptEvent?.targetType).toBe('proposal');
+    expect(acceptEvent?.targetId).toBe(restoredProposal.id);
+    expect(acceptEvent?.details?.documentId).toBe(restoredProposal.documentId);
+    expect(acceptEvent?.details?.commitSha).toBe(acceptRes.document.headCommit);
+    expect(acceptEvent?.details?.summary).toBe(restoredProposal.summary);
+
+    // Verify filtering specifically for proposal.accepted
+    const filteredAccept = await guestApi.listAuditEvents(wsId, { action: 'proposal.accepted' });
+    expect(filteredAccept.events.length).toBe(1);
+    expect(filteredAccept.events[0]?.id).toBe(acceptEvent?.id);
+  });
 });

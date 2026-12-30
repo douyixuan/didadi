@@ -159,7 +159,9 @@ export function AuditLogDialog({ isOpen, onClose, workspaceId }: AuditLogDialogP
 
               <option value="proposal.submitted">proposal.submitted</option>
               <option value="proposal.accepted">proposal.accepted</option>
+              <option value="proposal.accept">proposal.accept</option>
               <option value="proposal.rejected">proposal.rejected</option>
+              <option value="proposal.reject">proposal.reject</option>
               <option value="task.cancel">task.cancel</option>
               <option value="repo.bind">repo.bind</option>
               <option value="repo.delete">repo.delete</option>
