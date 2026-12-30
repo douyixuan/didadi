@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -24,6 +24,7 @@ import type {
   CreateRepoProposalInput,
   CreateRoomInput,
   CreateGitRepoBinding,
+  CreateWebhookSubscriptionInput,
   CreateWorkspaceInput,
   DocumentComment,
   DocumentProposal,
@@ -58,6 +59,7 @@ import type {
   Task,
   UpdateDocumentCommentInput,
   User,
+  WebhookSubscription,
   Workspace,
   WorkspaceMember,
   WorkspaceRole,
@@ -75,6 +77,7 @@ import type {
   SessionRecord,
   TaskRecord,
   UserRecord,
+  WebhookSubscriptionRecord,
 } from '../store/index.js';
 import { MemoryStore } from '../store/index.js';
 
@@ -2494,6 +2497,138 @@ export class DidadiService {
         throw new AppError(404, err.code, err.message);
       }
       throw err;
+    }
+  }
+
+  // --- Outbound Webhook Subscriptions ---
+
+  private toPublicWebhook(record: WebhookSubscriptionRecord): WebhookSubscription {
+    return {
+      id: record.id,
+      workspaceId: record.workspaceId,
+      url: record.url,
+      description: record.description,
+      events: record.events,
+      hasSecret: Boolean(record.secret),
+      active: record.active,
+      createdBy: record.createdBy,
+      createdAt: record.createdAt,
+      updatedAt: record.updatedAt,
+    };
+  }
+
+  async createWebhookSubscription(
+    actor: User,
+    workspaceId: string,
+    input: CreateWebhookSubscriptionInput,
+  ): Promise<WebhookSubscription> {
+    await this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
+
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    const record: WebhookSubscriptionRecord = {
+      id,
+      workspaceId,
+      url: input.url.trim(),
+      description: input.description?.trim() || null,
+      events: input.events.map((e) => e.trim()).filter(Boolean),
+      secret: input.secret?.trim() || null,
+      active: true,
+      createdBy: actor.id,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await this.store.createWebhookSubscription(record);
+    await this.recordAudit(workspaceId, 'human', actor.id, 'webhook.create', 'webhook', id, {
+      url: record.url,
+      events: record.events,
+      hasSecret: Boolean(record.secret),
+    });
+
+    return this.toPublicWebhook(record);
+  }
+
+  async listWebhookSubscriptions(
+    actor: User,
+    workspaceId: string,
+  ): Promise<WebhookSubscription[]> {
+    await this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
+    const subs = await this.store.listWebhookSubscriptions(workspaceId);
+    return subs.map((s) => this.toPublicWebhook(s));
+  }
+
+  async deleteWebhookSubscription(
+    actor: User,
+    workspaceId: string,
+    webhookId: string,
+  ): Promise<void> {
+    await this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
+    const sub = await this.store.getWebhookSubscription(webhookId);
+    if (!sub || sub.workspaceId !== workspaceId) {
+      throw new AppError(404, 'WEBHOOK_NOT_FOUND', 'Webhook subscription not found');
+    }
+
+    await this.store.deleteWebhookSubscription(webhookId);
+    await this.recordAudit(workspaceId, 'human', actor.id, 'webhook.delete', 'webhook', webhookId, {
+      url: sub.url,
+    });
+  }
+
+  async triggerWebhookTest(
+    actor: User,
+    workspaceId: string,
+    webhookId: string,
+  ): Promise<{ delivered: boolean; statusCode?: number; signature?: string; payload: unknown }> {
+    await this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
+    const sub = await this.store.getWebhookSubscription(webhookId);
+    if (!sub || sub.workspaceId !== workspaceId) {
+      throw new AppError(404, 'WEBHOOK_NOT_FOUND', 'Webhook subscription not found');
+    }
+
+    const payload = {
+      event: 'ping',
+      workspaceId,
+      webhookId,
+      timestamp: new Date().toISOString(),
+      dispatchedBy: actor.id,
+    };
+
+    const rawBody = JSON.stringify(payload);
+    let signature: string | undefined;
+    if (sub.secret) {
+      signature = `sha256=${createHmac('sha256', sub.secret).update(rawBody).digest('hex')}`;
+    }
+
+    const headers: Record<string, string> = {
+      'content-type': 'application/json',
+      'user-agent': 'Didadi-Webhooks/1.0',
+      'x-didadi-event': 'ping',
+      'x-didadi-delivery': randomUUID(),
+    };
+    if (signature) {
+      headers['x-didadi-signature-256'] = signature;
+    }
+
+    try {
+      const res = await fetch(sub.url, {
+        method: 'POST',
+        headers,
+        body: rawBody,
+        signal: AbortSignal.timeout(5000),
+      });
+      return {
+        delivered: res.ok,
+        statusCode: res.status,
+        signature,
+        payload,
+      };
+    } catch {
+      return {
+        delivered: false,
+        signature,
+        payload,
+      };
     }
   }
 }

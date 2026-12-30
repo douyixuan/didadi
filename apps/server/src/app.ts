@@ -14,6 +14,7 @@ import {
   CreateProposalInputSchema,
   CreateRepoProposalInputSchema,
   CreateRoomInputSchema,
+  CreateWebhookSubscriptionInputSchema,
   CreateWorkspaceInputSchema,
   FailTaskInputSchema,
   LoginInputSchema,
@@ -648,6 +649,44 @@ export async function createServer(config: ServerConfig): Promise<{
         input,
       );
       return { proposal };
+    },
+  );
+
+  // --- Outbound Webhook Subscriptions ---
+
+  app.get<{ Params: { workspaceId: string } }>(
+    '/api/v1/workspaces/:workspaceId/webhooks',
+    async (req) => {
+      const user = await service.authenticateUser(bearerToken(req));
+      const webhooks = await service.listWebhookSubscriptions(user, req.params.workspaceId);
+      return { webhooks };
+    },
+  );
+
+  app.post<{ Params: { workspaceId: string } }>(
+    '/api/v1/workspaces/:workspaceId/webhooks',
+    async (req, reply) => {
+      const user = await service.authenticateUser(bearerToken(req));
+      const input = parseBody(CreateWebhookSubscriptionInputSchema, req.body);
+      const webhook = await service.createWebhookSubscription(user, req.params.workspaceId, input);
+      return reply.status(201).send({ webhook });
+    },
+  );
+
+  app.delete<{ Params: { workspaceId: string; webhookId: string } }>(
+    '/api/v1/workspaces/:workspaceId/webhooks/:webhookId',
+    async (req) => {
+      const user = await service.authenticateUser(bearerToken(req));
+      await service.deleteWebhookSubscription(user, req.params.workspaceId, req.params.webhookId);
+      return { ok: true };
+    },
+  );
+
+  app.post<{ Params: { workspaceId: string; webhookId: string } }>(
+    '/api/v1/workspaces/:workspaceId/webhooks/:webhookId/test',
+    async (req) => {
+      const user = await service.authenticateUser(bearerToken(req));
+      return await service.triggerWebhookTest(user, req.params.workspaceId, req.params.webhookId);
     },
   );
 

@@ -617,3 +617,27 @@ export const SearchResultsSchema = z.object({
 });
 export type SearchResults = z.infer<typeof SearchResultsSchema>;
 
+// --- Outbound Webhook Subscriptions ---
+
+export const CreateWebhookSubscriptionInputSchema = z.object({
+  url: z.string().trim().url(),
+  description: z.string().trim().max(200).optional(),
+  events: z.array(z.string().trim().min(1)).min(1).max(20),
+  secret: z.string().trim().min(16).max(128).optional(),
+});
+export type CreateWebhookSubscriptionInput = z.infer<typeof CreateWebhookSubscriptionInputSchema>;
+
+export const WebhookSubscriptionSchema = z.object({
+  id: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  url: z.string().url(),
+  description: z.string().nullable(),
+  events: z.array(z.string()),
+  hasSecret: z.boolean(),
+  active: z.boolean(),
+  createdBy: z.string().uuid(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type WebhookSubscription = z.infer<typeof WebhookSubscriptionSchema>;
+

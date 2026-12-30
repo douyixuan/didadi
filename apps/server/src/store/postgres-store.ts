@@ -29,6 +29,7 @@ import type {
   SessionRecord,
   TaskRecord,
   UserRecord,
+  WebhookSubscriptionRecord,
 } from './types.js';
 
 export class PostgresStore implements DidadiStore {
@@ -36,6 +37,7 @@ export class PostgresStore implements DidadiStore {
   private readonly db: NodePgDatabase<typeof schema>;
   private readonly documentOps = new Map<string, DocumentOperationRecord>();
   private readonly repoProposals = new Map<string, RepoProposal>();
+  private readonly webhooks = new Map<string, WebhookSubscriptionRecord>();
 
   constructor(poolOrConnectionString: pg.Pool | string) {
     if (typeof poolOrConnectionString === 'string') {
@@ -1206,6 +1208,26 @@ export class PostgresStore implements DidadiStore {
       sha256: attachment.sha256,
       createdAt: new Date(attachment.createdAt),
     });
+  }
+
+  async getWebhookSubscription(id: string): Promise<WebhookSubscriptionRecord | null> {
+    const w = this.webhooks.get(id);
+    return w ? { ...w } : null;
+  }
+
+  async listWebhookSubscriptions(workspaceId: string): Promise<WebhookSubscriptionRecord[]> {
+    return [...this.webhooks.values()]
+      .filter((w) => w.workspaceId === workspaceId)
+      .map((w) => ({ ...w }))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async createWebhookSubscription(sub: WebhookSubscriptionRecord): Promise<void> {
+    this.webhooks.set(sub.id, { ...sub });
+  }
+
+  async deleteWebhookSubscription(id: string): Promise<void> {
+    this.webhooks.delete(id);
   }
 
   async close(): Promise<void> {
