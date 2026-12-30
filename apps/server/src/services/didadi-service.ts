@@ -1428,10 +1428,15 @@ export class DidadiService {
     return pub;
   }
 
-  async listAuditEvents(actor: User, workspaceId: string): Promise<AuditEvent[]> {
-    await this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
-    return this.store.listAuditEvents(workspaceId, 100);
+  async listAuditEvents(
+    actor: User,
+    workspaceId: string,
+    query?: { action?: string; actorKind?: MemberKind; limit?: number },
+  ): Promise<AuditEvent[]> {
+    await this.requireRole(actor.id, workspaceId, ['owner', 'admin', 'member']);
+    return this.store.listAuditEvents(workspaceId, query);
   }
+
 
   // --- External Agent SDK Interfaces ---
 

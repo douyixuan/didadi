@@ -3,7 +3,9 @@ import websocket from '@fastify/websocket';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { ZodError, type ZodTypeAny, z } from 'zod';
 import {
+  AuditQuerySchema,
   CompleteTaskInputSchema,
+
   CreateDocumentCommentInputSchema,
   CreateDocumentInputSchema,
   CreateDocumentFromMessagesInputSchema,
@@ -579,8 +581,10 @@ export async function createServer(config: ServerConfig): Promise<{
 
   app.get<{ Params: { workspaceId: string } }>('/api/v1/workspaces/:workspaceId/audit', async (req) => {
     const user = await service.authenticateUser(bearerToken(req));
-    return { events: await service.listAuditEvents(user, req.params.workspaceId) };
+    const query = parseBody(AuditQuerySchema, req.query);
+    return { events: await service.listAuditEvents(user, req.params.workspaceId, query) };
   });
+
 
   // --- External Git Repositories ---
 

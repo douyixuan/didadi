@@ -1777,6 +1777,76 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     );
     expect(rotateRevoked.status).toBe(400);
   });
+
+  it('filters workspace audit log by action and actor kind (closes #177)', async () => {
+    // Register owner and create workspace
+    const regRes = await api<{ token: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'audit.tester@example.com', displayName: 'Audit Tester', password: 'password12345' },
+    });
+    const token = regRes.data.token;
+
+    const wsRes = await api<{ workspace: { id: string } }>('/api/v1/workspaces', {
+      method: 'POST',
+      token,
+      body: { name: 'Audit Test WS', slug: 'audit-test-ws' },
+    });
+    const wsId = wsRes.data.workspace.id;
+
+    // Register agent
+    const agentRes = await api<{ agent: { id: string } }>(`/api/v1/workspaces/${wsId}/agents`, {
+      method: 'POST',
+      token,
+      body: { name: 'AuditBot', capabilities: ['testing'] },
+    });
+    const agentId = agentRes.data.agent.id;
+
+    // Issue grant
+    await api(`/api/v1/workspaces/${wsId}/grants`, {
+      method: 'POST',
+      token,
+      body: {
+        agentId,
+        scope: 'document',
+        resource: 'docs/',
+        actions: ['read', 'propose'],
+      },
+    });
+
+    // 1. Unfiltered query
+    const allRes = await api<{ events: Array<{ action: string; actorKind: string }> }>(
+      `/api/v1/workspaces/${wsId}/audit`,
+      { token },
+    );
+    expect(allRes.status).toBe(200);
+    expect(allRes.data.events.length).toBeGreaterThanOrEqual(3);
+
+    // 2. Filter by action
+    const actionFilterRes = await api<{ events: Array<{ action: string }> }>(
+      `/api/v1/workspaces/${wsId}/audit?action=grant.issue`,
+      { token },
+    );
+    expect(actionFilterRes.status).toBe(200);
+    expect(actionFilterRes.data.events.every((e) => e.action === 'grant.issue')).toBe(true);
+    expect(actionFilterRes.data.events.length).toBe(1);
+
+
+    // 3. Filter by actorKind
+    const humanFilterRes = await api<{ events: Array<{ actorKind: string }> }>(
+      `/api/v1/workspaces/${wsId}/audit?actorKind=human`,
+      { token },
+    );
+    expect(humanFilterRes.status).toBe(200);
+    expect(humanFilterRes.data.events.every((e) => e.actorKind === 'human')).toBe(true);
+
+    // 4. Limit parameter
+    const limitRes = await api<{ events: unknown[] }>(
+      `/api/v1/workspaces/${wsId}/audit?limit=1`,
+      { token },
+    );
+    expect(limitRes.status).toBe(200);
+    expect(limitRes.data.events).toHaveLength(1);
+  });
 });
 
 

@@ -192,7 +192,11 @@ export interface DidadiStore {
 
   // --- Audit Events ---
   appendAuditEvent(event: AuditEvent): Promise<void>;
-  listAuditEvents(workspaceId: string, limit?: number): Promise<AuditEvent[]>;
+  listAuditEvents(
+    workspaceId: string,
+    options?: number | { limit?: number; action?: string; actorKind?: MemberKind },
+  ): Promise<AuditEvent[]>;
+
 
   // --- Git Repo Bindings ---
   getGitRepoBinding(id: string): Promise<GitRepoBindingRecord | null>;
