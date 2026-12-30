@@ -153,6 +153,20 @@ export class DidadiService {
     }
   }
 
+  async rotateSession(token: string): Promise<{ user: User; token: string }> {
+    const session = await this.store.getSessionByTokenHash(hashToken(token));
+    if (!session || session.revokedAt || new Date(session.expiresAt).getTime() <= Date.now()) {
+      throw new AppError(401, 'SESSION_INVALID', 'Session is expired or invalid.');
+    }
+    const user = await this.store.getUser(session.userId);
+    if (!user) throw new AppError(401, 'UNAUTHORIZED', 'User not found.');
+
+    await this.store.revokeSession(session.id);
+    const newToken = await this.createSession(user.id);
+    return { user: this.toPublicUser(user), token: newToken };
+  }
+
+
   async authenticateUser(token: string | undefined): Promise<User> {
     if (!token) throw new AppError(401, 'UNAUTHORIZED', 'Authentication required.');
     const session = await this.store.getSessionByTokenHash(hashToken(token));
@@ -1313,6 +1327,28 @@ export class DidadiService {
     await this.recordAudit(workspaceId, 'human', actor.id, 'agent.revoke', 'agent', agent.id, {});
     return this.toPublicAgent(agent);
   }
+
+  async rotateAgentToken(
+    actor: User,
+    workspaceId: string,
+    agentId: string,
+  ): Promise<{ agent: Agent; token: string }> {
+    await this.requireRole(actor.id, workspaceId, ['owner', 'admin']);
+    const agent = await this.store.getAgent(agentId);
+    if (!agent || agent.workspaceId !== workspaceId) {
+      throw new AppError(404, 'AGENT_NOT_FOUND', 'Agent not found.');
+    }
+    if (agent.revokedAt) {
+      throw new AppError(400, 'AGENT_REVOKED', 'Cannot rotate token for a revoked agent.');
+    }
+    const rawToken = generateToken('dda');
+    const tokenHash = hashToken(rawToken);
+    await this.store.updateAgent(agent.id, { tokenHash });
+    await this.recordAudit(workspaceId, 'human', actor.id, 'agent.token_rotated', 'agent', agent.id, {});
+    agent.tokenHash = tokenHash;
+    return { agent: this.toPublicAgent(agent), token: rawToken };
+  }
+
 
   async createGrant(actor: User, workspaceId: string, input: CreateGrantInput): Promise<Grant> {
     await this.requireWriter(actor.id, workspaceId);

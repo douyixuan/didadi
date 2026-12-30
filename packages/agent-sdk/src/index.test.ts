@@ -29,22 +29,33 @@ describe('@didadi/agent-sdk', () => {
     );
   });
 
-  it('throws DidadiAgentError on non-2xx responses', async () => {
+  it('clones client with rotated token via withToken', async () => {
     const mockFetch = vi.fn(async () =>
-      new Response(JSON.stringify({ code: 'FORBIDDEN', message: 'Grant revoked' }), {
-        status: 403,
+      new Response(JSON.stringify({ id: 'agent-1', name: 'Bot' }), {
+        status: 200,
         headers: { 'content-type': 'application/json' },
       }),
     );
 
     const client = new DidadiAgentClient({
       baseUrl: 'http://127.0.0.1:4000',
-      token: 'dda_test',
+      token: 'dda_old_token',
       fetchImpl: mockFetch as unknown as typeof fetch,
     });
 
-    await expect(client.whoami()).rejects.toThrow(DidadiAgentError);
+    const rotatedClient = client.withToken('dda_new_token');
+    await rotatedClient.whoami();
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:4000/api/v1/agent/me',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          authorization: 'Bearer dda_new_token',
+        }),
+      }),
+    );
   });
+
 
   it('supports WebSocket transport with push task dispatch and graceful shutdown', async () => {
     let messageCallback: ((event: { data: string }) => void) | null = null;

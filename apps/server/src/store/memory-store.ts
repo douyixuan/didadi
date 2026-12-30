@@ -367,12 +367,14 @@ export class MemoryStore implements DidadiStore {
   async updateAgent(id: string, update: Partial<AgentRecord>): Promise<void> {
     const a = this.agents.get(id);
     if (a) {
-      Object.assign(a, update);
-      if (update.tokenHash) {
+      if (update.tokenHash && update.tokenHash !== a.tokenHash) {
+        this.agentsByTokenHash.delete(a.tokenHash);
         this.agentsByTokenHash.set(update.tokenHash, a.id);
       }
+      Object.assign(a, update);
     }
   }
+
 
   async getGrant(id: string): Promise<Grant | null> {
     const g = this.grants.get(id);
