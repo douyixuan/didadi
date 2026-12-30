@@ -5,6 +5,7 @@ import type {
   CompleteTaskInput,
   CreateDocumentCommentInput,
   CreateProposalInput,
+  CreateRepoProposalInput,
   DocumentComment,
   DocumentProposal,
   DocumentSnapshot,
@@ -12,6 +13,7 @@ import type {
   GitRepoBinding,
   Message,
   ReportTaskProgressInput,
+  RepoProposal,
   Room,
   SendMessageInput,
   Task,
@@ -137,6 +139,18 @@ export class DidadiAgentClient {
       'GET',
       `/api/v1/agent/repos/${encodeURIComponent(repoId)}/file?${params.toString()}`,
     );
+  }
+
+  async submitRepoProposal(
+    repoId: string,
+    input: CreateRepoProposalInput,
+  ): Promise<RepoProposal> {
+    const res = await this.request<{ proposal: RepoProposal }>(
+      'POST',
+      `/api/v1/agent/repos/${encodeURIComponent(repoId)}/proposals`,
+      input,
+    );
+    return res.proposal;
   }
 
   async listRooms(): Promise<Room[]> {

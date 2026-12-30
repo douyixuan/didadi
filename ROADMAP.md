@@ -33,7 +33,7 @@ Didadi evolves in focused, verifiable milestones. Every feature must connect to 
 - [x] Bind external GitHub / GitLab / self-hosted Git repositories (read-only by default, server-held credentials)
 - [x] Immutable file/line-range & commit citations in discussions and documents
 - [x] Scoped Agent repository read grants (`repo + fixed commit + path prefix + expiry`)
-- [ ] Elevated explicit grants for branch creation & Pull Request proposals
+- [x] Elevated explicit grants for branch creation & Pull Request proposals
 - [x] MCP (Model Context Protocol) adapter exposing Didadi rooms, docs, and tasks to external AI tools
 
 ## Phase 4 — Self-Hosted Production & Ecosystem

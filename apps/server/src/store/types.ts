@@ -9,6 +9,7 @@ import type {
   Grant,
   MemberKind,
   Message,
+  RepoProposal,
   Room,
   Task,
   User,
@@ -159,6 +160,11 @@ export interface DidadiStore {
   listProposals(workspaceId: string, documentId?: string): Promise<DocumentProposal[]>;
   createProposal(proposal: DocumentProposal): Promise<void>;
   updateProposal(id: string, update: Partial<DocumentProposal>): Promise<void>;
+
+  getRepoProposal(id: string): Promise<RepoProposal | null>;
+  listRepoProposals(workspaceId: string, repoId?: string): Promise<RepoProposal[]>;
+  createRepoProposal(proposal: RepoProposal): Promise<void>;
+  updateRepoProposal(id: string, update: Partial<RepoProposal>): Promise<void>;
 
   getComment(id: string): Promise<DocumentComment | null>;
   listComments(workspaceId: string, documentId: string): Promise<DocumentComment[]>;

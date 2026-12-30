@@ -1331,6 +1331,189 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     expect(reposAfterRevoke).toHaveLength(0);
   });
 
+  it('enforces elevated explicit grants for Agent repository branch and pull request proposals (closes #181)', async () => {
+    // 1. Setup workspace owner Alice and Agent PRBot
+    const alice = await api<{ token: string; user: { id: string } }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'alice.repo.pr@example.com', displayName: 'Alice Repo Owner', password: 'password123' },
+    });
+    const aliceToken = alice.data.token;
+
+    const wsRes = await api<{ workspace: { id: string } }>('/api/v1/workspaces', {
+      method: 'POST',
+      token: aliceToken,
+      body: { name: 'Repo Proposal Lab', slug: 'repo-proposal-lab' },
+    });
+    const wsId = wsRes.data.workspace.id;
+
+    // Register external Agent
+    const agentRes = await api<{ agent: { id: string }; token: string }>(
+      `/api/v1/workspaces/${wsId}/agents`,
+      {
+        method: 'POST',
+        token: aliceToken,
+        body: {
+          name: 'PRBot',
+          description: 'Automated PR Generator',
+          capabilities: ['repo:propose'],
+        },
+      },
+    );
+    const agentId = agentRes.data.agent.id;
+    const agentToken = agentRes.data.token;
+    const agentSdk = new DidadiAgentClient({ baseUrl, token: agentToken });
+
+    // Bind Git repository
+    const repoRes = await api<{ repo: { id: string } }>(
+      `/api/v1/workspaces/${wsId}/repos`,
+      {
+        method: 'POST',
+        token: aliceToken,
+        body: {
+          name: 'didadi-core',
+          remoteUrl: 'https://github.com/douyixuan/didadi.git',
+          provider: 'github',
+          defaultBranch: 'main',
+        },
+      },
+    );
+    const repoId = repoRes.data.repo.id;
+
+    // 2. Issue only read grant to Agent
+    await api(`/api/v1/workspaces/${wsId}/grants`, {
+      method: 'POST',
+      token: aliceToken,
+      body: {
+        agentId,
+        scope: 'repository',
+        resource: repoId,
+        actions: ['read'],
+      },
+    });
+
+    // 3. Agent attempts to submit repo proposal with only 'read' grant -> 403 Forbidden
+    await expect(
+      agentSdk.submitRepoProposal(repoId, {
+        branchName: 'feat/automated-fix',
+        targetBranch: 'main',
+        title: 'feat: add automated fix',
+        summary: 'Proposes an automated fix to documentation.',
+        changes: [{ path: 'docs/guide.md', content: '# Updated Guide\nNew instructions.' }],
+      }),
+    ).rejects.toMatchObject({
+      status: 403,
+      code: 'GRANT_REQUIRED',
+    });
+
+    // 4. Issue elevated 'propose' grant restricted to 'docs/' prefix
+    await api(`/api/v1/workspaces/${wsId}/grants`, {
+      method: 'POST',
+      token: aliceToken,
+      body: {
+        agentId,
+        scope: 'repository',
+        resource: `${repoId}:docs/`,
+        actions: ['propose'],
+      },
+    });
+
+    // 5. Agent attempts to propose changes outside 'docs/' -> 403 Forbidden
+    await expect(
+      agentSdk.submitRepoProposal(repoId, {
+        branchName: 'feat/src-modification',
+        targetBranch: 'main',
+        title: 'feat: modify core source',
+        summary: 'Proposes modifying src without grant.',
+        changes: [{ path: 'src/core.ts', content: 'console.log("hacked");' }],
+      }),
+    ).rejects.toMatchObject({
+      status: 403,
+      code: 'GRANT_REQUIRED',
+    });
+
+    // 6. Agent attempts to submit with invalid branch name -> 400 Bad Request
+    await expect(
+      agentSdk.submitRepoProposal(repoId, {
+        branchName: 'feat/invalid branch name with spaces',
+        targetBranch: 'main',
+        title: 'feat: test branch validation',
+        summary: 'Tests branch name validation.',
+        changes: [{ path: 'docs/guide.md', content: '# Valid' }],
+      }),
+    ).rejects.toMatchObject({
+      status: 400,
+      code: 'INVALID_BRANCH_NAME',
+    });
+
+    // 7. Agent submits valid repo proposal within grant
+    const proposal = await agentSdk.submitRepoProposal(repoId, {
+      branchName: 'feat/automated-docs',
+      targetBranch: 'main',
+      title: 'feat(docs): add comprehensive onboarding guide',
+      summary: 'Propose automated onboarding docs for new contributors.',
+      changes: [{ path: 'docs/onboarding.md', content: '# Welcome\nStep 1: pnpm install' }],
+    });
+
+    expect(proposal.id).toBeDefined();
+    expect(proposal.repoId).toBe(repoId);
+    expect(proposal.branchName).toBe('feat/automated-docs');
+    expect(proposal.status).toBe('open');
+    expect(proposal.authorKind).toBe('agent');
+    expect(proposal.authorId).toBe(agentId);
+    expect(proposal.changes).toHaveLength(1);
+    expect(proposal.changes[0]?.path).toBe('docs/onboarding.md');
+
+    // 8. Human lists repo proposals
+    const listProposalsRes = await api<{ proposals: Array<{ id: string; branchName: string; status: string }> }>(
+      `/api/v1/workspaces/${wsId}/repos/${repoId}/proposals`,
+      { token: aliceToken },
+    );
+    expect(listProposalsRes.status).toBe(200);
+    expect(listProposalsRes.data.proposals).toHaveLength(1);
+    expect(listProposalsRes.data.proposals[0]?.id).toBe(proposal.id);
+
+    // 9. Human accepts proposal with review note
+    const reviewRes = await api<{ proposal: { id: string; status: string; reviewedBy: string; reviewNote: string } }>(
+      `/api/v1/workspaces/${wsId}/repos/${repoId}/proposals/${proposal.id}/review`,
+      {
+        method: 'POST',
+        token: aliceToken,
+        body: {
+          decision: 'accept',
+          note: 'Approved. Merge into main.',
+        },
+      },
+    );
+    expect(reviewRes.status).toBe(200);
+    expect(reviewRes.data.proposal.status).toBe('accepted');
+    expect(reviewRes.data.proposal.reviewedBy).toBe(alice.data.user.id);
+    expect(reviewRes.data.proposal.reviewNote).toBe('Approved. Merge into main.');
+
+    // 10. Cannot review an already closed proposal -> 409 Conflict
+    const reReviewRes = await api(
+      `/api/v1/workspaces/${wsId}/repos/${repoId}/proposals/${proposal.id}/review`,
+      {
+        method: 'POST',
+        token: aliceToken,
+        body: { decision: 'reject' },
+      },
+    );
+    expect(reReviewRes.status).toBe(409);
+
+    // 11. Verify workspace audit log records repo proposal lifecycle
+    const auditRes = await api<{ events: Array<{ action: string; targetType: string; details?: Record<string, unknown> }> }>(
+      `/api/v1/workspaces/${wsId}/audit`,
+      { token: aliceToken },
+    );
+    expect(auditRes.status).toBe(200);
+    const createAudit = auditRes.data.events.find((e) => e.action === 'repo.proposal.create');
+    const acceptAudit = auditRes.data.events.find((e) => e.action === 'repo.proposal.accept');
+    expect(createAudit).toBeDefined();
+    expect(createAudit?.details?.branchName).toBe('feat/automated-docs');
+    expect(acceptAudit).toBeDefined();
+    expect(acceptAudit?.details?.decision).toBe('accept');
+  });
+
   it('supports agent room participation and task listing with grant checks', async () => {
     // 1. Register Alice and create workspace
     const reg = await api<{ user: { id: string }; token: string }>('/api/v1/auth/register', {
