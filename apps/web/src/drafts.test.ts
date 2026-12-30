@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { clearDraft, getDraftKey, listDraftsForWorkspace, loadDraft, saveDraft } from './drafts.js';
+import { clearAllDrafts, clearDraft, getDraftKey, listDraftsForWorkspace, loadDraft, saveDraft } from './drafts.js';
+
 
 describe('Document Draft Manager', () => {
   const store = new Map<string, string>();
@@ -65,4 +66,16 @@ describe('Document Draft Manager', () => {
     const docIds = ws1Drafts.map((d) => d.documentId).sort();
     expect(docIds).toEqual(['doc-a', 'doc-b']);
   });
+
+  it('clears all drafts across workspaces and users with clearAllDrafts', () => {
+    saveDraft('user-1', 'ws-1', 'doc-a', '# Content A', 'blob-a');
+    saveDraft('user-2', 'ws-2', 'doc-b', '# Content B', 'blob-b');
+    expect(loadDraft('user-1', 'ws-1', 'doc-a')).not.toBeNull();
+    expect(loadDraft('user-2', 'ws-2', 'doc-b')).not.toBeNull();
+
+    clearAllDrafts();
+    expect(loadDraft('user-1', 'ws-1', 'doc-a')).toBeNull();
+    expect(loadDraft('user-2', 'ws-2', 'doc-b')).toBeNull();
+  });
 });
+

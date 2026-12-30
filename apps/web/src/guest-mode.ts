@@ -21,7 +21,10 @@ import type {
   Workspace,
 } from '@didadi/protocol';
 
+import { clearAllDrafts } from './drafts.js';
+
 const GUEST_FLAG_KEY = 'didadi_guest_mode';
+
 const GUEST_STATE_KEY_V1 = 'didadi_guest_state_v1';
 const GUEST_STATE_KEY = 'didadi_guest_state_v2';
 
@@ -64,6 +67,7 @@ export function setGuestMode(enabled: boolean): void {
 export function resetGuestState(): void {
   localStorage.removeItem(GUEST_STATE_KEY);
   localStorage.removeItem(GUEST_STATE_KEY_V1);
+  clearAllDrafts();
   loadState();
 }
 

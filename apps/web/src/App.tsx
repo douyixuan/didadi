@@ -820,8 +820,14 @@ export function App() {
             <button
               type="button"
               onClick={() => {
-                resetGuestState();
-                window.location.reload();
+                if (
+                  window.confirm(
+                    'Reset the guest demo? This will restore the sample documents and clear all local edits, drafts, and messages.',
+                  )
+                ) {
+                  resetGuestState();
+                  window.location.reload();
+                }
               }}
               className="rounded bg-amber-900/70 px-2 py-0.5 hover:bg-amber-800"
             >
@@ -1241,9 +1247,17 @@ export function App() {
                 {error && <div className="bg-rose-950/70 px-4 py-1.5 text-xs text-rose-200">{error}</div>}
                 {pendingDraft && (
                   <div className="flex items-center justify-between border-b border-amber-600/40 bg-amber-950/40 px-4 py-2 text-xs text-amber-200">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold">Unsaved Draft:</span>
                       <span>Recovered local changes from {new Date(pendingDraft.savedAt).toLocaleTimeString()}</span>
+                      {pendingDraft.baseBlob && activeDoc && pendingDraft.baseBlob !== activeDoc.headBlob && (
+                        <span
+                          className="rounded bg-amber-800/80 px-1.5 py-0.5 text-[10px] text-amber-100 font-mono"
+                          title={`Draft was based on revision ${pendingDraft.baseBlob.slice(0, 8)}, but current document revision is ${activeDoc.headBlob.slice(0, 8)}`}
+                        >
+                          Stale Base ({pendingDraft.baseBlob.slice(0, 8)})
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-2">
                       <button
