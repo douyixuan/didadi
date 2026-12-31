@@ -22,6 +22,7 @@ import type {
   SessionRecord,
   TaskRecord,
   UserRecord,
+  WebhookSubscriptionRecord,
 } from './types.js';
 
 export class MemoryStore implements DidadiStore {
@@ -47,6 +48,7 @@ export class MemoryStore implements DidadiStore {
   private readonly auditEvents: AuditEvent[] = [];
   private readonly gitRepoBindings = new Map<string, GitRepoBindingRecord>();
   private readonly attachments = new Map<string, Attachment>();
+  private readonly webhooks = new Map<string, WebhookSubscriptionRecord>();
 
   async getUser(id: string): Promise<UserRecord | null> {
     return this.users.get(id) ?? null;
@@ -525,6 +527,26 @@ export class MemoryStore implements DidadiStore {
 
   async createAttachment(attachment: Attachment): Promise<void> {
     this.attachments.set(attachment.id, { ...attachment });
+  }
+
+  async getWebhookSubscription(id: string): Promise<WebhookSubscriptionRecord | null> {
+    const w = this.webhooks.get(id);
+    return w ? { ...w } : null;
+  }
+
+  async listWebhookSubscriptions(workspaceId: string): Promise<WebhookSubscriptionRecord[]> {
+    return [...this.webhooks.values()]
+      .filter((w) => w.workspaceId === workspaceId)
+      .map((w) => ({ ...w }))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async createWebhookSubscription(sub: WebhookSubscriptionRecord): Promise<void> {
+    this.webhooks.set(sub.id, { ...sub });
+  }
+
+  async deleteWebhookSubscription(id: string): Promise<void> {
+    this.webhooks.delete(id);
   }
 
   async close(): Promise<void> {

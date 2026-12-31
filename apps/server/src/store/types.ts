@@ -69,6 +69,19 @@ export interface RoomReadMarkerRecord {
   updatedAt: string;
 }
 
+export interface WebhookSubscriptionRecord {
+  id: string;
+  workspaceId: string;
+  url: string;
+  description: string | null;
+  events: string[];
+  secret: string | null;
+  active: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 /**
  * Pluggable async repository interface for Didadi v1 domain state.
  * Supports MemoryStore (unit tests & local dev) and PostgresStore (Drizzle ORM).
@@ -213,6 +226,12 @@ export interface DidadiStore {
   // --- Attachments ---
   getAttachment(id: string): Promise<Attachment | null>;
   createAttachment(attachment: Attachment): Promise<void>;
+
+  // --- Webhook Subscriptions ---
+  getWebhookSubscription(id: string): Promise<WebhookSubscriptionRecord | null>;
+  listWebhookSubscriptions(workspaceId: string): Promise<WebhookSubscriptionRecord[]>;
+  createWebhookSubscription(sub: WebhookSubscriptionRecord): Promise<void>;
+  deleteWebhookSubscription(id: string): Promise<void>;
 
   // --- Lifecycle ---
   close(): Promise<void>;

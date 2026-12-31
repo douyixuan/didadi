@@ -2030,6 +2030,93 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     expect(limitRes.status).toBe(200);
     expect(limitRes.data.events).toHaveLength(1);
   });
+
+  it('manages outbound webhook subscriptions and delivers test ping with HMAC signature (closes #183)', async () => {
+    // 1. Setup workspace owner Alice
+    const alice = await api<{ token: string; user: { id: string } }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: { email: 'alice.webhooks@example.com', displayName: 'Alice Webhooks', password: 'password123' },
+    });
+    const aliceToken = alice.data.token;
+
+    const wsRes = await api<{ workspace: { id: string } }>('/api/v1/workspaces', {
+      method: 'POST',
+      token: aliceToken,
+      body: { name: 'Webhooks Lab', slug: 'webhooks-lab' },
+    });
+    const wsId = wsRes.data.workspace.id;
+
+    // 2. Create webhook subscription
+    const secretKey = 'my-webhook-secret-key-12345';
+    const createSubRes = await api<{ webhook: { id: string; url: string; hasSecret: boolean; events: string[] } }>(
+      `/api/v1/workspaces/${wsId}/webhooks`,
+      {
+        method: 'POST',
+        token: aliceToken,
+        body: {
+          url: 'https://example.com/didadi-receiver',
+          description: 'Production Slack & CI bridge',
+          events: ['message.created', 'proposal.accepted'],
+          secret: secretKey,
+        },
+      },
+    );
+    expect(createSubRes.status).toBe(201);
+    const webhookId = createSubRes.data.webhook.id;
+    expect(createSubRes.data.webhook.url).toBe('https://example.com/didadi-receiver');
+    expect(createSubRes.data.webhook.hasSecret).toBe(true);
+    expect(createSubRes.data.webhook.events).toEqual(['message.created', 'proposal.accepted']);
+
+    // 3. List webhook subscriptions
+    const listSubRes = await api<{ webhooks: Array<{ id: string; url: string; hasSecret: boolean }> }>(
+      `/api/v1/workspaces/${wsId}/webhooks`,
+      { token: aliceToken },
+    );
+    expect(listSubRes.status).toBe(200);
+    expect(listSubRes.data.webhooks).toHaveLength(1);
+    expect(listSubRes.data.webhooks[0]?.id).toBe(webhookId);
+    expect(listSubRes.data.webhooks[0]?.hasSecret).toBe(true);
+
+    // 4. Trigger test ping and verify HMAC signature generation
+    const pingRes = await api<{ delivered: boolean; signature?: string; payload: any }>(
+      `/api/v1/workspaces/${wsId}/webhooks/${webhookId}/test`,
+      {
+        method: 'POST',
+        token: aliceToken,
+      },
+    );
+    expect(pingRes.status).toBe(200);
+    expect(pingRes.data.signature).toBeDefined();
+    expect(pingRes.data.signature).toMatch(/^sha256=[a-f0-9]{64}$/);
+    expect(pingRes.data.payload.event).toBe('ping');
+    expect(pingRes.data.payload.workspaceId).toBe(wsId);
+
+    // 5. Delete webhook subscription
+    const deleteRes = await api(
+      `/api/v1/workspaces/${wsId}/webhooks/${webhookId}`,
+      {
+        method: 'DELETE',
+        token: aliceToken,
+      },
+    );
+    expect(deleteRes.status).toBe(200);
+
+    const listAfterDelete = await api<{ webhooks: unknown[] }>(
+      `/api/v1/workspaces/${wsId}/webhooks`,
+      { token: aliceToken },
+    );
+    expect(listAfterDelete.status).toBe(200);
+    expect(listAfterDelete.data.webhooks).toHaveLength(0);
+
+    // 6. Verify audit trail records webhook creation and deletion
+    const auditRes = await api<{ events: Array<{ action: string; targetType: string }> }>(
+      `/api/v1/workspaces/${wsId}/audit`,
+      { token: aliceToken },
+    );
+    expect(auditRes.status).toBe(200);
+    expect(auditRes.data.events.some((e) => e.action === 'webhook.create')).toBe(true);
+    expect(auditRes.data.events.some((e) => e.action === 'webhook.delete')).toBe(true);
+  });
 });
 
 

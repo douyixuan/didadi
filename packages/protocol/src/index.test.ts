@@ -16,6 +16,8 @@ import {
   CreateRepoProposalInputSchema,
   RepoProposalSchema,
   ReviewRepoProposalInputSchema,
+  CreateWebhookSubscriptionInputSchema,
+  WebhookSubscriptionSchema,
 } from './index.js';
 
 describe('@didadi/protocol schemas', () => {
@@ -212,5 +214,31 @@ describe('@didadi/protocol schemas', () => {
       note: 'Looks solid, approving PR proposal.',
     });
     expect(review.decision).toBe('accept');
+  });
+
+  it('validates WebhookSubscription schemas', () => {
+    const input = CreateWebhookSubscriptionInputSchema.parse({
+      url: 'https://example.com/webhooks/didadi',
+      description: 'Slack bridge integration',
+      events: ['message.created', 'proposal.accepted'],
+      secret: 'super-secret-webhook-key-12345',
+    });
+    expect(input.url).toBe('https://example.com/webhooks/didadi');
+    expect(input.events).toEqual(['message.created', 'proposal.accepted']);
+
+    const sub = WebhookSubscriptionSchema.parse({
+      id: '550e8400-e29b-41d4-a716-446655440000',
+      workspaceId: '550e8400-e29b-41d4-a716-446655440001',
+      url: input.url,
+      description: input.description ?? null,
+      events: input.events,
+      hasSecret: true,
+      active: true,
+      createdBy: '550e8400-e29b-41d4-a716-446655440002',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    expect(sub.hasSecret).toBe(true);
+    expect(sub.active).toBe(true);
   });
 });
