@@ -150,6 +150,7 @@ export function AuditLogDialog({ isOpen, onClose, workspaceId }: AuditLogDialogP
             >
               <option value="all">All Actions</option>
               <option value="workspace.created">workspace.created</option>
+              <option value="workspace.create">workspace.create</option>
               <option value="agent.registered">agent.registered</option>
               <option value="agent.revoke">agent.revoke</option>
               <option value="agent.token_rotated">agent.token_rotated</option>

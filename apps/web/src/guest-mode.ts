@@ -487,6 +487,20 @@ export const guestApi = {
     };
     state.workspaces.push(workspace);
     state.rooms.push(defaultRoom);
+    if (!state.auditEvents) {
+      state.auditEvents = [];
+    }
+    state.auditEvents.unshift({
+      id: crypto.randomUUID(),
+      workspaceId: workspace.id,
+      actorKind: 'human',
+      actorId: state.user.id,
+      action: 'workspace.created',
+      targetType: 'workspace',
+      targetId: workspace.id,
+      details: { name, slug },
+      createdAt: now,
+    });
     saveState(state);
     return { workspace, defaultRoom };
   },
