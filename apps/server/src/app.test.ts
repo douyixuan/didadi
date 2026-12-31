@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto';
+import { createServer as createHttpServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -2116,6 +2118,131 @@ describe('Didadi v1 end-to-end vertical slice', () => {
     expect(auditRes.status).toBe(200);
     expect(auditRes.data.events.some((e) => e.action === 'webhook.create')).toBe(true);
     expect(auditRes.data.events.some((e) => e.action === 'webhook.delete')).toBe(true);
+  });
+
+  it('dispatches real-time workspace events to outbound webhook subscriptions with HMAC signing (closes #187)', async () => {
+    // 1. Setup local mock webhook receiver HTTP server
+    interface ReceivedWebhook {
+      headers: Record<string, string | string[] | undefined>;
+      body: any;
+      rawBody: string;
+    }
+    const received: ReceivedWebhook[] = [];
+    const receiver = createHttpServer((req, res) => {
+      let bodyStr = '';
+      req.on('data', (chunk) => {
+        bodyStr += chunk;
+      });
+      req.on('end', () => {
+        try {
+          received.push({
+            headers: req.headers,
+            body: JSON.parse(bodyStr),
+            rawBody: bodyStr,
+          });
+        } catch {
+          received.push({
+            headers: req.headers,
+            body: null,
+            rawBody: bodyStr,
+          });
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+
+    await new Promise<void>((resolve) => receiver.listen(0, '127.0.0.1', () => resolve()));
+    const port = (receiver.address() as any).port;
+    const receiverUrl = `http://127.0.0.1:${port}/webhook`;
+
+    try {
+      // 2. Setup workspace owner Alice
+      const alice = await api<{ token: string; user: { id: string } }>('/api/v1/auth/register', {
+        method: 'POST',
+        body: { email: 'alice.events@example.com', displayName: 'Alice Dispatch', password: 'password123' },
+      });
+      const aliceToken = alice.data.token;
+
+      const wsRes = await api<{ workspace: { id: string }; defaultRoom: { id: string } }>('/api/v1/workspaces', {
+        method: 'POST',
+        token: aliceToken,
+        body: { name: 'Dispatch Lab', slug: 'dispatch-lab' },
+      });
+      const wsId = wsRes.data.workspace.id;
+      const roomId = wsRes.data.defaultRoom.id;
+
+      // 3. Register webhook subscription for message.created and document.save with secret
+      const webhookSecret = 'test-secret-key-abcdef-123456';
+      const subRes = await api<{ webhook: { id: string } }>(`/api/v1/workspaces/${wsId}/webhooks`, {
+        method: 'POST',
+        token: aliceToken,
+        body: {
+          url: receiverUrl,
+          description: 'Live Event Bridge',
+          events: ['message.created', 'document.create'],
+          secret: webhookSecret,
+        },
+      });
+      expect(subRes.status).toBe(201);
+
+      // 4. Send a message in the room
+      const msgRes = await api<{ message: { id: string; body: string } }>(
+        `/api/v1/workspaces/${wsId}/rooms/${roomId}/messages`,
+        {
+          method: 'POST',
+          token: aliceToken,
+          body: { body: 'Hello external webhook bridge!' },
+        },
+      );
+      expect(msgRes.status).toBe(201);
+
+      // 5. Create and save a document in the workspace
+      const docRes = await api<{ document: { id: string; path: string } }>(
+        `/api/v1/workspaces/${wsId}/documents`,
+        {
+          method: 'POST',
+          token: aliceToken,
+          body: {
+            path: 'docs/guide.md',
+            content: '# Integration Guide\n\nTesting webhook event dispatch.',
+            operationId: 'op-webhook-doc-1',
+          },
+        },
+      );
+      expect(docRes.status).toBe(201);
+
+      // 6. Wait for async deliveries
+      await new Promise((resolve) => setTimeout(resolve, 250));
+
+      // 7. Verify deliveries
+      expect(received.length).toBeGreaterThanOrEqual(2);
+
+      // Find message.created delivery
+      const messageDelivery = received.find((r) => r.headers['x-didadi-event'] === 'message.created');
+      expect(messageDelivery).toBeDefined();
+      expect(messageDelivery?.headers['content-type']).toBe('application/json');
+      expect(messageDelivery?.headers['user-agent']).toBe('Didadi-Webhooks/1.0');
+      expect(messageDelivery?.headers['x-didadi-delivery']).toBeDefined();
+
+      // Verify HMAC signature
+      const expectedMsgSig = `sha256=${createHmac('sha256', webhookSecret).update(messageDelivery!.rawBody).digest('hex')}`;
+      expect(messageDelivery?.headers['x-didadi-signature-256']).toBe(expectedMsgSig);
+      expect(messageDelivery?.body.event).toBe('message.created');
+      expect(messageDelivery?.body.workspaceId).toBe(wsId);
+      expect(messageDelivery?.body.data.body).toBe('Hello external webhook bridge!');
+
+      // Find document.create delivery
+      const docDelivery = received.find((r) => r.headers['x-didadi-event'] === 'document.create');
+      expect(docDelivery).toBeDefined();
+      const expectedDocSig = `sha256=${createHmac('sha256', webhookSecret).update(docDelivery!.rawBody).digest('hex')}`;
+      expect(docDelivery?.headers['x-didadi-signature-256']).toBe(expectedDocSig);
+      expect(docDelivery?.body.event).toBe('document.create');
+      expect(docDelivery?.body.workspaceId).toBe(wsId);
+      expect(docDelivery?.body.data.targetId).toBe(docRes.data.document.id);
+    } finally {
+      await new Promise<void>((resolve) => receiver.close(() => resolve()));
+    }
   });
 });
 
