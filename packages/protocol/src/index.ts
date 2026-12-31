@@ -434,6 +434,50 @@ export const AgentRepoFileSchema = z.object({
 });
 export type AgentRepoFile = z.infer<typeof AgentRepoFileSchema>;
 
+export const RepoFileChangeSchema = z.object({
+  path: z.string().min(1).max(240),
+  content: z.string().max(500_000),
+});
+export type RepoFileChange = z.infer<typeof RepoFileChangeSchema>;
+
+export const CreateRepoProposalInputSchema = z.object({
+  branchName: z.string().trim().min(1).max(100),
+  targetBranch: z.string().trim().min(1).max(100).default('main'),
+  title: z.string().trim().min(1).max(200),
+  summary: z.string().trim().max(4000),
+  changes: z.array(RepoFileChangeSchema).min(1).max(50),
+});
+export type CreateRepoProposalInput = z.infer<typeof CreateRepoProposalInputSchema>;
+
+export const RepoProposalStatusSchema = z.enum(['open', 'accepted', 'rejected']);
+export type RepoProposalStatus = z.infer<typeof RepoProposalStatusSchema>;
+
+export const RepoProposalSchema = z.object({
+  id: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  repoId: z.string().uuid(),
+  authorKind: MemberKindSchema,
+  authorId: z.string().uuid(),
+  authorName: z.string(),
+  branchName: z.string(),
+  targetBranch: z.string(),
+  title: z.string(),
+  summary: z.string(),
+  changes: z.array(RepoFileChangeSchema),
+  status: RepoProposalStatusSchema,
+  reviewedBy: z.string().uuid().nullable(),
+  reviewNote: z.string().nullable().optional(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type RepoProposal = z.infer<typeof RepoProposalSchema>;
+
+export const ReviewRepoProposalInputSchema = z.object({
+  decision: z.enum(['accept', 'reject']),
+  note: z.string().trim().max(1000).optional(),
+});
+export type ReviewRepoProposalInput = z.infer<typeof ReviewRepoProposalInputSchema>;
+
 export const TaskOutcomeSchema = z.object({
   summary: z.string().max(4000),
   proposalId: z.string().uuid().optional(),
@@ -524,6 +568,8 @@ export const RealtimeEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('comment.updated'), workspaceId: z.string().uuid(), comment: DocumentCommentSchema }),
   z.object({ type: z.literal('task.updated'), workspaceId: z.string().uuid(), task: TaskSchema }),
   z.object({ type: z.literal('agent.presence'), workspaceId: z.string().uuid(), agentId: z.string().uuid(), online: z.boolean() }),
+  z.object({ type: z.literal('repo_proposal.created'), workspaceId: z.string().uuid(), proposal: RepoProposalSchema }),
+  z.object({ type: z.literal('repo_proposal.reviewed'), workspaceId: z.string().uuid(), proposal: RepoProposalSchema }),
 ]);
 export type RealtimeEvent = z.infer<typeof RealtimeEventSchema>;
 

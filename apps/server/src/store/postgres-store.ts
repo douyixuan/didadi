@@ -12,6 +12,7 @@ import type {
   MemberKind,
   Message,
   MessageMetadata,
+  RepoProposal,
   Room,
   TaskOutcome,
   Workspace,
@@ -34,6 +35,7 @@ export class PostgresStore implements DidadiStore {
   private readonly pool: pg.Pool;
   private readonly db: NodePgDatabase<typeof schema>;
   private readonly documentOps = new Map<string, DocumentOperationRecord>();
+  private readonly repoProposals = new Map<string, RepoProposal>();
 
   constructor(poolOrConnectionString: pg.Pool | string) {
     if (typeof poolOrConnectionString === 'string') {
@@ -707,6 +709,33 @@ export class PostgresStore implements DidadiStore {
       .update(schema.documentProposals)
       .set(setValues)
       .where(eq(schema.documentProposals.id, id));
+  }
+
+  async getRepoProposal(id: string): Promise<RepoProposal | null> {
+    const p = this.repoProposals.get(id);
+    return p ? { ...p } : null;
+  }
+
+  async listRepoProposals(workspaceId: string, repoId?: string): Promise<RepoProposal[]> {
+    return [...this.repoProposals.values()]
+      .filter((p) => {
+        if (p.workspaceId !== workspaceId) return false;
+        if (repoId && p.repoId !== repoId) return false;
+        return true;
+      })
+      .map((p) => ({ ...p }))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async createRepoProposal(proposal: RepoProposal): Promise<void> {
+    this.repoProposals.set(proposal.id, { ...proposal });
+  }
+
+  async updateRepoProposal(id: string, update: Partial<RepoProposal>): Promise<void> {
+    const p = this.repoProposals.get(id);
+    if (p) {
+      Object.assign(p, update);
+    }
   }
 
   private mapComment(row: typeof schema.documentComments.$inferSelect): DocumentComment {

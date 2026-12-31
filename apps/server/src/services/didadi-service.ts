@@ -21,6 +21,7 @@ import type {
   CreateDocumentFromMessagesInput,
   CreateGrantInput,
   CreateProposalInput,
+  CreateRepoProposalInput,
   CreateRoomInput,
   CreateGitRepoBinding,
   CreateWorkspaceInput,
@@ -44,7 +45,9 @@ import type {
   RegisterAgentInput,
   RegisterInput,
   ReportTaskProgressInput,
+  RepoProposal,
   ResolveCitationInput,
+  ReviewRepoProposalInput,
   Room,
   RoomReadMarker,
   RoomUnreadSummary,
@@ -2237,6 +2240,160 @@ export class DidadiService {
     }
   }
 
+  async createRepoProposalAsAgent(
+    agent: Agent,
+    repoId: string,
+    input: CreateRepoProposalInput,
+  ): Promise<RepoProposal> {
+    const repo = await this.store.getGitRepoBinding(repoId);
+    if (!repo || repo.workspaceId !== agent.workspaceId) {
+      throw new AppError(404, 'REPO_NOT_FOUND', 'Git repository binding not found in workspace');
+    }
+
+    // Require elevated 'propose' or 'write' grant on this repository
+    await this.requireRepoGrant(agent.workspaceId, agent.id, repoId, undefined, 'propose');
+
+    // Check each proposed file against any path-prefixed grant restrictions
+    for (const change of input.changes) {
+      const cleanPath = change.path.trim().replace(/^\/+/, '');
+      if (!cleanPath || cleanPath.includes('..') || cleanPath.length > 240) {
+        throw new AppError(
+          400,
+          'INVALID_PATH',
+          `Path ${change.path} must be a valid relative path within repository boundaries`,
+        );
+      }
+      await this.requireRepoGrant(agent.workspaceId, agent.id, repoId, cleanPath, 'propose');
+    }
+
+    const cleanBranch = input.branchName.trim().replace(/^refs\/heads\//, '');
+    if (
+      !cleanBranch ||
+      cleanBranch.includes('..') ||
+      cleanBranch.includes(' ') ||
+      cleanBranch.includes('~') ||
+      cleanBranch.includes('^') ||
+      cleanBranch.includes(':')
+    ) {
+      throw new AppError(400, 'INVALID_BRANCH_NAME', `Branch name "${input.branchName}" contains invalid characters.`);
+    }
+
+    const now = new Date().toISOString();
+    const proposal: RepoProposal = {
+      id: randomUUID(),
+      workspaceId: agent.workspaceId,
+      repoId,
+      authorKind: 'agent',
+      authorId: agent.id,
+      authorName: agent.name,
+      branchName: cleanBranch,
+      targetBranch: input.targetBranch.trim() || 'main',
+      title: input.title.trim(),
+      summary: input.summary.trim(),
+      changes: input.changes.map((c) => ({
+        path: c.path.trim().replace(/^\/+/, ''),
+        content: c.content,
+      })),
+      status: 'open',
+      reviewedBy: null,
+      reviewNote: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await this.store.createRepoProposal(proposal);
+    this.hub.publish({ type: 'repo_proposal.created', workspaceId: agent.workspaceId, proposal });
+    await this.recordAudit(
+      agent.workspaceId,
+      'agent',
+      agent.id,
+      'repo.proposal.create',
+      'repo_proposal',
+      proposal.id,
+      {
+        repoId,
+        repoName: repo.name,
+        branchName: cleanBranch,
+        targetBranch: proposal.targetBranch,
+        filesCount: proposal.changes.length,
+        title: proposal.title,
+      },
+    );
+
+    return proposal;
+  }
+
+  async listRepoProposals(
+    actor: User,
+    workspaceId: string,
+    repoId: string,
+  ): Promise<RepoProposal[]> {
+    await this.requireHumanMember(actor.id, workspaceId);
+    const repo = await this.store.getGitRepoBinding(repoId);
+    if (!repo || repo.workspaceId !== workspaceId) {
+      throw new AppError(404, 'REPO_NOT_FOUND', 'Git repository binding not found in workspace');
+    }
+    return this.store.listRepoProposals(workspaceId, repoId);
+  }
+
+  async reviewRepoProposal(
+    actor: User,
+    workspaceId: string,
+    repoId: string,
+    proposalId: string,
+    input: ReviewRepoProposalInput,
+  ): Promise<RepoProposal> {
+    await this.requireWriter(actor.id, workspaceId);
+    const repo = await this.store.getGitRepoBinding(repoId);
+    if (!repo || repo.workspaceId !== workspaceId) {
+      throw new AppError(404, 'REPO_NOT_FOUND', 'Git repository binding not found in workspace');
+    }
+
+    const proposal = await this.store.getRepoProposal(proposalId);
+    if (!proposal || proposal.workspaceId !== workspaceId || proposal.repoId !== repoId) {
+      throw new AppError(404, 'PROPOSAL_NOT_FOUND', 'Repository proposal not found');
+    }
+
+    if (proposal.status !== 'open') {
+      throw new AppError(409, 'PROPOSAL_CLOSED', `Repository proposal is already ${proposal.status}.`);
+    }
+
+    const now = new Date().toISOString();
+    const newStatus = input.decision === 'accept' ? 'accepted' : 'rejected';
+    const updated: RepoProposal = {
+      ...proposal,
+      status: newStatus,
+      reviewedBy: actor.id,
+      reviewNote: input.note?.trim() || null,
+      updatedAt: now,
+    };
+
+    await this.store.updateRepoProposal(proposalId, {
+      status: newStatus,
+      reviewedBy: actor.id,
+      reviewNote: input.note?.trim() || null,
+      updatedAt: now,
+    });
+
+    this.hub.publish({ type: 'repo_proposal.reviewed', workspaceId, proposal: updated });
+    await this.recordAudit(
+      workspaceId,
+      'human',
+      actor.id,
+      input.decision === 'accept' ? 'repo.proposal.accept' : 'repo.proposal.reject',
+      'repo_proposal',
+      proposalId,
+      {
+        repoId,
+        branchName: proposal.branchName,
+        decision: input.decision,
+        note: input.note,
+      },
+    );
+
+    return updated;
+  }
+
   private async hasRepoGrant(
     workspaceId: string,
     agentId: string,
@@ -2251,7 +2408,8 @@ export class DidadiService {
       if (grant.revokedAt) continue;
       if (grant.expiresAt && new Date(grant.expiresAt).getTime() <= now) continue;
       if (grant.scope !== 'repository') continue;
-      if (!grant.actions.includes(action)) continue;
+      const allowedActions = action === 'propose' ? ['propose', 'write'] : [action];
+      if (!grant.actions.some((a) => allowedActions.includes(a))) continue;
 
       if (cleanPath === undefined) {
         if (

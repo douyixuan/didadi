@@ -13,6 +13,9 @@ import {
   SearchQuerySchema,
   SearchResultsSchema,
   SendMessageInputSchema,
+  CreateRepoProposalInputSchema,
+  RepoProposalSchema,
+  ReviewRepoProposalInputSchema,
 } from './index.js';
 
 describe('@didadi/protocol schemas', () => {
@@ -167,5 +170,47 @@ describe('@didadi/protocol schemas', () => {
     });
     expect(valid.path).toBe('docs/spec.md');
     expect(valid.commitSha).toHaveLength(40);
+  });
+
+  it('validates RepoProposal schemas for elevated Agent PR proposals', () => {
+    const input = CreateRepoProposalInputSchema.parse({
+      branchName: 'feat/awesome-agent-task',
+      targetBranch: 'main',
+      title: 'feat: add automated healthcheck',
+      summary: 'Propose automated healthcheck endpoint for repository monitoring.',
+      changes: [
+        {
+          path: 'src/health.ts',
+          content: 'export const health = () => true;',
+        },
+      ],
+    });
+    expect(input.branchName).toBe('feat/awesome-agent-task');
+    expect(input.changes).toHaveLength(1);
+
+    const proposal = RepoProposalSchema.parse({
+      id: '550e8400-e29b-41d4-a716-446655440000',
+      workspaceId: '550e8400-e29b-41d4-a716-446655440001',
+      repoId: '550e8400-e29b-41d4-a716-446655440002',
+      authorKind: 'agent',
+      authorId: '550e8400-e29b-41d4-a716-446655440003',
+      authorName: 'PRBot',
+      branchName: 'feat/awesome-agent-task',
+      targetBranch: 'main',
+      title: input.title,
+      summary: input.summary,
+      changes: input.changes,
+      status: 'open',
+      reviewedBy: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    expect(proposal.status).toBe('open');
+
+    const review = ReviewRepoProposalInputSchema.parse({
+      decision: 'accept',
+      note: 'Looks solid, approving PR proposal.',
+    });
+    expect(review.decision).toBe('accept');
   });
 });

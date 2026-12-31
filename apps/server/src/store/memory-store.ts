@@ -7,7 +7,7 @@ import type {
   Grant,
   MemberKind,
   Message,
-
+  RepoProposal,
   Room,
   Workspace,
   WorkspaceRole,
@@ -38,6 +38,7 @@ export class MemoryStore implements DidadiStore {
   private readonly documents = new Map<string, DocumentSummary>();
   private readonly documentOps = new Map<string, DocumentOperationRecord>();
   private readonly proposals = new Map<string, DocumentProposal>();
+  private readonly repoProposals = new Map<string, RepoProposal>();
   private readonly comments = new Map<string, DocumentComment>();
   private readonly agents = new Map<string, AgentRecord>();
   private readonly agentsByTokenHash = new Map<string, string>();
@@ -315,6 +316,33 @@ export class MemoryStore implements DidadiStore {
 
   async updateProposal(id: string, update: Partial<DocumentProposal>): Promise<void> {
     const p = this.proposals.get(id);
+    if (p) {
+      Object.assign(p, update);
+    }
+  }
+
+  async getRepoProposal(id: string): Promise<RepoProposal | null> {
+    const p = this.repoProposals.get(id);
+    return p ? { ...p } : null;
+  }
+
+  async listRepoProposals(workspaceId: string, repoId?: string): Promise<RepoProposal[]> {
+    return [...this.repoProposals.values()]
+      .filter((p) => {
+        if (p.workspaceId !== workspaceId) return false;
+        if (repoId && p.repoId !== repoId) return false;
+        return true;
+      })
+      .map((p) => ({ ...p }))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async createRepoProposal(proposal: RepoProposal): Promise<void> {
+    this.repoProposals.set(proposal.id, { ...proposal });
+  }
+
+  async updateRepoProposal(id: string, update: Partial<RepoProposal>): Promise<void> {
+    const p = this.repoProposals.get(id);
     if (p) {
       Object.assign(p, update);
     }

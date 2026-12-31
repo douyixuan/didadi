@@ -12,6 +12,7 @@ import {
   CreateGitRepoBindingSchema,
   CreateGrantInputSchema,
   CreateProposalInputSchema,
+  CreateRepoProposalInputSchema,
   CreateRoomInputSchema,
   CreateWorkspaceInputSchema,
   FailTaskInputSchema,
@@ -22,6 +23,7 @@ import {
   RegisterInputSchema,
   ReportTaskProgressInputSchema,
   ResolveCitationInputSchema,
+  ReviewRepoProposalInputSchema,
   SaveDocumentInputSchema,
   SearchQuerySchema,
   SendMessageInputSchema,
@@ -624,6 +626,31 @@ export async function createServer(config: ServerConfig): Promise<{
     },
   );
 
+  app.get<{ Params: { workspaceId: string; repoId: string } }>(
+    '/api/v1/workspaces/:workspaceId/repos/:repoId/proposals',
+    async (req) => {
+      const user = await service.authenticateUser(bearerToken(req));
+      const proposals = await service.listRepoProposals(user, req.params.workspaceId, req.params.repoId);
+      return { proposals };
+    },
+  );
+
+  app.post<{ Params: { workspaceId: string; repoId: string; proposalId: string } }>(
+    '/api/v1/workspaces/:workspaceId/repos/:repoId/proposals/:proposalId/review',
+    async (req) => {
+      const user = await service.authenticateUser(bearerToken(req));
+      const input = parseBody(ReviewRepoProposalInputSchema, req.body);
+      const proposal = await service.reviewRepoProposal(
+        user,
+        req.params.workspaceId,
+        req.params.repoId,
+        req.params.proposalId,
+        input,
+      );
+      return { proposal };
+    },
+  );
+
   // --- External Agent Runtime Gateway ---
 
   app.get('/api/v1/agent/me', async (req) => await service.authenticateAgent(bearerToken(req)));
@@ -677,6 +704,16 @@ export async function createServer(config: ServerConfig): Promise<{
       const agent = await service.authenticateAgent(bearerToken(req));
       const path = req.query.path ?? '';
       return await service.readRepoFileAsAgent(agent, req.params.repoId, path, req.query.commit);
+    },
+  );
+
+  app.post<{ Params: { repoId: string } }>(
+    '/api/v1/agent/repos/:repoId/proposals',
+    async (req, reply) => {
+      const agent = await service.authenticateAgent(bearerToken(req));
+      const input = parseBody(CreateRepoProposalInputSchema, req.body);
+      const proposal = await service.createRepoProposalAsAgent(agent, req.params.repoId, input);
+      return reply.status(201).send({ proposal });
     },
   );
 
