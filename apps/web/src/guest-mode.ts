@@ -434,6 +434,9 @@ function loadState(): GuestState {
           }
         }
       }
+      if (!state.auditEvents || !Array.isArray(state.auditEvents)) {
+        state.auditEvents = seed.auditEvents || [];
+      }
       if (migratedFromV1) {
         saveState(state);
         try {
@@ -1015,10 +1018,29 @@ export const guestApi = {
     const saved = await guestApi.saveDocument(wsId, proposal.documentId, proposal.proposedContent, proposal.baseBlob);
     const updatedState = loadState();
     const target = updatedState.proposals.find((p) => p.id === proposalId)!;
+    const now = new Date().toISOString();
     target.status = 'accepted';
     target.reviewedBy = updatedState.user.id;
     target.mergedCommit = saved.document.headCommit;
-    target.updatedAt = new Date().toISOString();
+    target.updatedAt = now;
+    if (!updatedState.auditEvents) {
+      updatedState.auditEvents = [];
+    }
+    updatedState.auditEvents.unshift({
+      id: crypto.randomUUID(),
+      workspaceId: wsId,
+      actorKind: 'human',
+      actorId: updatedState.user.id,
+      action: 'proposal.accepted',
+      targetType: 'proposal',
+      targetId: proposalId,
+      details: {
+        documentId: proposal.documentId,
+        commitSha: saved.document.headCommit,
+        summary: proposal.summary,
+      },
+      createdAt: now,
+    });
     saveState(updatedState);
     emit({ type: 'proposal.updated', workspaceId: wsId, proposal: target });
     return { proposal: target, document: saved.document };
@@ -1028,9 +1050,27 @@ export const guestApi = {
     const state = loadState();
     const proposal = state.proposals.find((p) => p.id === proposalId);
     if (!proposal) throw new Error('Proposal not found');
+    const now = new Date().toISOString();
     proposal.status = 'rejected';
     proposal.reviewedBy = state.user.id;
-    proposal.updatedAt = new Date().toISOString();
+    proposal.updatedAt = now;
+    if (!state.auditEvents) {
+      state.auditEvents = [];
+    }
+    state.auditEvents.unshift({
+      id: crypto.randomUUID(),
+      workspaceId: wsId,
+      actorKind: 'human',
+      actorId: state.user.id,
+      action: 'proposal.rejected',
+      targetType: 'proposal',
+      targetId: proposalId,
+      details: {
+        documentId: proposal.documentId,
+        summary: proposal.summary,
+      },
+      createdAt: now,
+    });
     saveState(state);
     emit({ type: 'proposal.updated', workspaceId: wsId, proposal });
     return { proposal };
