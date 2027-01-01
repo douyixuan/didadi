@@ -463,6 +463,144 @@ function emit(ev: RealtimeEvent): void {
   for (const fn of listeners) fn(ev);
 }
 
+export interface DiffChunk {
+  start: number;
+  end: number;
+  lines: string[];
+}
+
+export function computeDiffChunks(baseLines: string[], modLines: string[]): DiffChunk[] {
+  const m = baseLines.length;
+  const n = modLines.length;
+  const dp: Int32Array[] = Array.from({ length: m + 1 }, () => new Int32Array(n + 1));
+  for (let i = 0; i < m; i++) {
+    for (let j = 0; j < n; j++) {
+      dp[i + 1]![j + 1] = baseLines[i] === modLines[j] ? dp[i]![j]! + 1 : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
+    }
+  }
+  const matches: Array<{ b: number; m: number }> = [];
+  let i = m;
+  let j = n;
+  while (i > 0 && j > 0) {
+    if (baseLines[i - 1] === modLines[j - 1]) {
+      matches.push({ b: i - 1, m: j - 1 });
+      i--;
+      j--;
+    } else if (dp[i - 1]![j]! >= dp[i]![j - 1]!) {
+      i--;
+    } else {
+      j--;
+    }
+  }
+  matches.reverse();
+  const chunks: DiffChunk[] = [];
+  let lastB = 0;
+  let lastM = 0;
+  for (const match of matches) {
+    if (match.b > lastB || match.m > lastM) {
+      chunks.push({ start: lastB, end: match.b, lines: modLines.slice(lastM, match.m) });
+    }
+    lastB = match.b + 1;
+    lastM = match.m + 1;
+  }
+  if (lastB < m || lastM < n) {
+    chunks.push({ start: lastB, end: m, lines: modLines.slice(lastM, n) });
+  }
+  return chunks;
+}
+
+export function threeWayLineMerge(
+  base: string,
+  current: string,
+  incoming: string,
+): { clean: boolean; content: string } {
+  if (current === base) return { clean: true, content: incoming };
+  if (incoming === base || incoming === current) return { clean: true, content: current };
+
+  const baseLines = base.split('\n');
+  const currentLines = current.split('\n');
+  const incomingLines = incoming.split('\n');
+
+  const curChunks = computeDiffChunks(baseLines, currentLines);
+  const incChunks = computeDiffChunks(baseLines, incomingLines);
+
+  interface TaggedChunk extends DiffChunk {
+    origin: 'current' | 'incoming';
+  }
+
+  const edits: TaggedChunk[] = [];
+  let clean = true;
+
+  for (const c of curChunks) edits.push({ ...c, origin: 'current' });
+  for (const c of incChunks) edits.push({ ...c, origin: 'incoming' });
+
+  edits.sort((a, b) => a.start - b.start || a.end - b.end);
+
+  interface EditGroup {
+    start: number;
+    end: number;
+    items: TaggedChunk[];
+  }
+
+  const grouped: EditGroup[] = [];
+  for (const edit of edits) {
+    if (grouped.length === 0) {
+      grouped.push({ start: edit.start, end: edit.end, items: [edit] });
+    } else {
+      const last = grouped[grouped.length - 1]!;
+      const overlaps =
+        Math.max(last.start, edit.start) < Math.min(last.end, edit.end) ||
+        (last.start === last.end && edit.start === edit.end && last.start === edit.start) ||
+        edit.start < last.end;
+      if (overlaps) {
+        last.start = Math.min(last.start, edit.start);
+        last.end = Math.max(last.end, edit.end);
+        last.items.push(edit);
+      } else {
+        grouped.push({ start: edit.start, end: edit.end, items: [edit] });
+      }
+    }
+  }
+
+  const outLines: string[] = [];
+  let cursor = 0;
+
+  for (const group of grouped) {
+    if (group.start > cursor) {
+      outLines.push(...baseLines.slice(cursor, group.start));
+    }
+    cursor = group.end;
+
+    const curItems = group.items.filter((item) => item.origin === 'current');
+    const incItems = group.items.filter((item) => item.origin === 'incoming');
+
+    if (curItems.length > 0 && incItems.length === 0) {
+      for (const item of curItems) outLines.push(...item.lines);
+    } else if (incItems.length > 0 && curItems.length === 0) {
+      for (const item of incItems) outLines.push(...item.lines);
+    } else {
+      const curText = curItems.map((item) => item.lines.join('\n')).join('\n');
+      const incText = incItems.map((item) => item.lines.join('\n')).join('\n');
+      if (curText === incText) {
+        for (const item of curItems) outLines.push(...item.lines);
+      } else {
+        clean = false;
+        outLines.push('<<<<<<< current');
+        if (curText) outLines.push(curText);
+        outLines.push('=======');
+        if (incText) outLines.push(incText);
+        outLines.push('>>>>>>> proposed');
+      }
+    }
+  }
+
+  if (cursor < baseLines.length) {
+    outLines.push(...baseLines.slice(cursor));
+  }
+
+  return { clean, content: outLines.join('\n') };
+}
+
 export function subscribeGuestRealtime(onEvent: (ev: RealtimeEvent) => void): () => void {
   listeners.add(onEvent);
   return () => listeners.delete(onEvent);
@@ -872,7 +1010,14 @@ export const guestApi = {
     return { document: { ...rec.summary, content: rec.content } satisfies DocumentSnapshot };
   },
 
-  saveDocument: async (wsId: string, docId: string, content: string, _baseBlob: string | null, roomId?: string) => {
+  saveDocument: async (
+    wsId: string,
+    docId: string,
+    content: string,
+    _baseBlob: string | null,
+    roomId?: string,
+    customSubject?: string,
+  ) => {
     const state = loadState();
     const rec = state.documents[docId];
     if (!rec || rec.summary.workspaceId !== wsId) throw new Error('Document not found in this workspace');
@@ -886,7 +1031,7 @@ export const guestApi = {
       blobSha,
       path: rec.summary.path,
       authorName: state.user.displayName,
-      subject: `Update ${rec.summary.path}`,
+      subject: customSubject ?? `Update ${rec.summary.path}`,
       committedAt: now,
       contentSnapshot: content,
     });
@@ -1029,7 +1174,44 @@ export const guestApi = {
     const state = loadState();
     const proposal = state.proposals.find((p) => p.id === proposalId);
     if (!proposal) throw new Error('Proposal not found');
-    const saved = await guestApi.saveDocument(wsId, proposal.documentId, proposal.proposedContent, proposal.baseBlob);
+    const rec = state.documents[proposal.documentId];
+    if (!rec || rec.summary.workspaceId !== wsId) throw new Error('Document not found in this workspace');
+
+    let contentToSave = proposal.proposedContent;
+    let baseContent: string | null = null;
+
+    if (proposal.baseBlob) {
+      const baseRev = rec.revisions.find(
+        (r) => r.blobSha === proposal.baseBlob || r.commitSha === proposal.baseBlob,
+      );
+      if (baseRev?.contentSnapshot) {
+        baseContent = baseRev.contentSnapshot;
+      }
+    }
+
+    if (!baseContent && rec.revisions.length > 0) {
+      const oldestRev = rec.revisions[rec.revisions.length - 1];
+      if (oldestRev?.contentSnapshot) {
+        baseContent = oldestRev.contentSnapshot;
+      }
+    }
+
+    if (baseContent && rec.content !== baseContent) {
+      const merge = threeWayLineMerge(baseContent, rec.content, proposal.proposedContent);
+      if (!merge.clean) {
+        throw new Error('Overlapping edits detected. Review conflict markers and save again.');
+      }
+      contentToSave = merge.content;
+    }
+
+    const saved = await guestApi.saveDocument(
+      wsId,
+      proposal.documentId,
+      contentToSave,
+      proposal.baseBlob,
+      undefined,
+      `Accept proposal: ${proposal.summary}`,
+    );
     const updatedState = loadState();
     const target = updatedState.proposals.find((p) => p.id === proposalId)!;
     const now = new Date().toISOString();
