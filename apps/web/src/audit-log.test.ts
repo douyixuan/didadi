@@ -123,4 +123,45 @@ describe('Audit Log Explorer (Guest Mode)', () => {
     expect(filteredAccept.events.length).toBe(1);
     expect(filteredAccept.events[0]?.id).toBe(acceptEvent?.id);
   });
+
+  it('records workspace.created audit event when a new workspace is created in guest mode (closes #185)', async () => {
+    // 1. Create a new workspace
+    const wsName = 'QA Synthetic Audit 3112';
+    const wsSlug = 'qa-synthetic-audit-3112';
+    const { workspace: newWs } = await guestApi.createWorkspace(wsName, wsSlug);
+
+    // 2. Query audit events for the new workspace
+    const auditRes = await guestApi.listAuditEvents(newWs.id);
+    expect(auditRes.events.length).toBe(1);
+
+    const createdEvent = auditRes.events[0]!;
+    expect(createdEvent.action).toBe('workspace.created');
+    expect(createdEvent.actorKind).toBe('human');
+    expect(createdEvent.targetType).toBe('workspace');
+    expect(createdEvent.targetId).toBe(newWs.id);
+    expect(createdEvent.workspaceId).toBe(newWs.id);
+    expect(createdEvent.details?.name).toBe(wsName);
+    expect(createdEvent.details?.slug).toBe(wsSlug);
+
+    // 3. Filter by action workspace.created
+    const filteredAction = await guestApi.listAuditEvents(newWs.id, { action: 'workspace.created' });
+    expect(filteredAction.events.length).toBe(1);
+    expect(filteredAction.events[0]?.id).toBe(createdEvent.id);
+
+    // 4. Filter by actorKind human
+    const filteredActor = await guestApi.listAuditEvents(newWs.id, { actorKind: 'human' });
+    expect(filteredActor.events.length).toBe(1);
+    expect(filteredActor.events[0]?.id).toBe(createdEvent.id);
+
+    // 5. Filter by other actions returns 0
+    const filteredEmpty = await guestApi.listAuditEvents(newWs.id, { action: 'proposal.submitted' });
+    expect(filteredEmpty.events.length).toBe(0);
+
+    // 6. Verify original HQ workspace events are separate and preserved
+    const wsList = await guestApi.listWorkspaces();
+    const hqWs = wsList.workspaces.find((w) => w.id !== newWs.id)!;
+    const hqAudit = await guestApi.listAuditEvents(hqWs.id);
+    expect(hqAudit.events.length).toBeGreaterThan(0);
+    expect(hqAudit.events.every((e) => e.workspaceId === hqWs.id)).toBe(true);
+  });
 });
