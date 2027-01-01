@@ -362,7 +362,7 @@ export class DidadiService {
     };
     await this.store.createMessage(message, input.idempotencyKey);
 
-    this.hub.publish({ type: 'message.created', workspaceId, message });
+    this.publishMessageCreated(workspaceId, message);
 
     // Create durable tasks for any mentioned active Agents in this workspace
     const createdTasks: Task[] = [];
@@ -1588,7 +1588,7 @@ export class DidadiService {
       createdAt: this.nextMessageTimestamp(),
     };
     await this.store.createMessage(reply);
-    this.hub.publish({ type: 'message.created', workspaceId: task.workspaceId, message: reply });
+    this.publishMessageCreated(task.workspaceId, reply);
 
     const pub = this.toPublicTask(task);
     this.hub.publish({ type: 'task.updated', workspaceId: task.workspaceId, task: pub });
@@ -1694,7 +1694,7 @@ export class DidadiService {
       createdAt: this.nextMessageTimestamp(),
     };
     await this.store.createMessage(message);
-    this.hub.publish({ type: 'message.created', workspaceId: agent.workspaceId, message });
+    this.publishMessageCreated(agent.workspaceId, message);
     return message;
   }
 
@@ -1797,7 +1797,7 @@ export class DidadiService {
       createdAt: this.nextMessageTimestamp(),
     };
     await this.store.createMessage(msg);
-    this.hub.publish({ type: 'message.created', workspaceId, message: msg });
+    this.publishMessageCreated(workspaceId, msg);
   }
 
   private async requireGrant(
@@ -1973,6 +1973,20 @@ export class DidadiService {
     return doc;
   }
 
+  private publishMessageCreated(workspaceId: string, message: Message): void {
+    this.hub.publish({ type: 'message.created', workspaceId, message });
+    void this.dispatchWebhookEvents(workspaceId, 'message.created', {
+      messageId: message.id,
+      roomId: message.roomId,
+      senderKind: message.senderKind,
+      senderId: message.senderId,
+      senderName: message.senderName,
+      body: message.body,
+      threadRootId: message.threadRootId,
+      mentions: message.mentions,
+    });
+  }
+
   private async recordAudit(
     workspaceId: string,
     actorKind: MemberKind,
@@ -1993,6 +2007,81 @@ export class DidadiService {
       details,
       createdAt: new Date().toISOString(),
     });
+
+    if (action !== 'webhook.create' && action !== 'webhook.delete') {
+      void this.dispatchWebhookEvents(workspaceId, action, {
+        actorKind,
+        actorId,
+        targetType,
+        targetId,
+        ...details,
+      });
+    }
+  }
+
+  private async dispatchWebhookEvents(
+    workspaceId: string,
+    event: string,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    try {
+      const subs = await this.store.listWebhookSubscriptions(workspaceId);
+      if (!subs || subs.length === 0) return;
+
+      const activeSubs = subs.filter((s) => {
+        if (!s.active) return false;
+        if (s.events.includes('*') || s.events.includes(event)) return true;
+        if (event.endsWith('.create') && s.events.includes(`${event}d`)) return true;
+        if (event.endsWith('.created') && s.events.includes(event.slice(0, -1))) return true;
+        if (event.endsWith('.accept') && s.events.includes(`${event}ed`)) return true;
+        if (event.endsWith('.accepted') && s.events.includes(event.slice(0, -2))) return true;
+        if (event.endsWith('.reject') && s.events.includes(`${event}ed`)) return true;
+        if (event.endsWith('.rejected') && s.events.includes(event.slice(0, -2))) return true;
+        return false;
+      });
+
+      if (activeSubs.length === 0) return;
+
+      const timestamp = new Date().toISOString();
+
+      await Promise.allSettled(
+        activeSubs.map(async (sub) => {
+          const deliveryId = randomUUID();
+          const payload = {
+            event,
+            workspaceId,
+            webhookId: sub.id,
+            deliveryId,
+            timestamp,
+            data,
+          };
+          const rawBody = JSON.stringify(payload);
+          let signature: string | undefined;
+          if (sub.secret) {
+            signature = `sha256=${createHmac('sha256', sub.secret).update(rawBody).digest('hex')}`;
+          }
+
+          const headers: Record<string, string> = {
+            'content-type': 'application/json',
+            'user-agent': 'Didadi-Webhooks/1.0',
+            'x-didadi-event': event,
+            'x-didadi-delivery': deliveryId,
+          };
+          if (signature) {
+            headers['x-didadi-signature-256'] = signature;
+          }
+
+          await fetch(sub.url, {
+            method: 'POST',
+            headers,
+            body: rawBody,
+            signal: AbortSignal.timeout(5000),
+          });
+        }),
+      );
+    } catch {
+      // Outbound webhook delivery errors must never fail caller requests
+    }
   }
 
   private toPublicUser(rec: UserRecord): User {
