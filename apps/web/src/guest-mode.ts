@@ -3,8 +3,8 @@ import type {
   Attachment,
   AuditEvent,
   AuditQuery,
+  CreateWebhookSubscriptionInput,
   DocumentComment,
-
   DocumentProposal,
   DocumentRevision,
   DocumentSearchResult,
@@ -21,6 +21,7 @@ import type {
   SearchScope,
   Task,
   User,
+  WebhookSubscription,
   Workspace,
 } from '@didadi/protocol';
 
@@ -51,6 +52,7 @@ interface GuestState {
   readMarkers?: Record<string, string>;
   attachments?: Record<string, { attachment: Attachment; contentBase64: string }>;
   auditEvents?: AuditEvent[];
+  webhooks?: WebhookSubscription[];
 }
 
 
@@ -392,6 +394,20 @@ When anchored lines change in a later commit, open comments automatically transi
         createdAt: now,
       },
     ],
+    webhooks: [
+      {
+        id: '00000000-0000-4000-8000-000000000095',
+        workspaceId: wsId,
+        url: 'https://webhook.site/didadi-demo',
+        description: 'Outbound CI / Slack dispatch',
+        events: ['message.created', 'proposal.accepted', 'document.saved'],
+        hasSecret: true,
+        active: true,
+        createdBy: userId,
+        createdAt: earlier,
+        updatedAt: earlier,
+      },
+    ],
   };
 }
 
@@ -436,6 +452,9 @@ function loadState(): GuestState {
       }
       if (!state.auditEvents || !Array.isArray(state.auditEvents)) {
         state.auditEvents = seed.auditEvents || [];
+      }
+      if (!state.webhooks || !Array.isArray(state.webhooks)) {
+        state.webhooks = seed.webhooks || [];
       }
       if (migratedFromV1) {
         saveState(state);
@@ -1467,6 +1486,51 @@ export const guestApi = {
     });
     const limit = query?.limit ?? 50;
     return { events: events.slice(-limit) };
+  },
+
+  listWebhooks: async (wsId: string) => ({
+    webhooks: (loadState().webhooks || []).filter((w) => w.workspaceId === wsId),
+  }),
+
+  createWebhook: async (wsId: string, input: CreateWebhookSubscriptionInput) => {
+    const state = loadState();
+    if (!state.webhooks) state.webhooks = [];
+    const now = new Date().toISOString();
+    const webhook: WebhookSubscription = {
+      id: crypto.randomUUID(),
+      workspaceId: wsId,
+      url: input.url,
+      description: input.description ?? null,
+      events: input.events,
+      hasSecret: Boolean(input.secret),
+      active: true,
+      createdBy: state.user.id,
+      createdAt: now,
+      updatedAt: now,
+    };
+    state.webhooks.unshift(webhook);
+    saveState(state);
+    return { webhook };
+  },
+
+  deleteWebhook: async (wsId: string, webhookId: string) => {
+    const state = loadState();
+    if (!state.webhooks) state.webhooks = [];
+    const idx = state.webhooks.findIndex((w) => w.id === webhookId && w.workspaceId === wsId);
+    if (idx === -1) throw new Error('Webhook subscription not found');
+    state.webhooks.splice(idx, 1);
+    saveState(state);
+    return { ok: true as const };
+  },
+
+  testWebhook: async (
+    wsId: string,
+    webhookId: string,
+  ): Promise<{ ok: boolean; status: number; error?: string }> => {
+    const state = loadState();
+    const webhook = (state.webhooks || []).find((w) => w.id === webhookId && w.workspaceId === wsId);
+    if (!webhook) throw new Error('Webhook subscription not found');
+    return { ok: true, status: 200 };
   },
 };
 
