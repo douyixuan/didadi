@@ -21,7 +21,9 @@ echo "==> [Didadi Backup] Starting consistent point-in-time backup at ${TIMESTAM
 
 # 1. PostgreSQL Database Dump
 echo "--> Exporting PostgreSQL database (${PG_DB})..."
-if command -v docker >/dev/null 2>&1 && docker compose -f "${COMPOSE_FILE}" ps postgres >/dev/null 2>&1; then
+if [[ "${BACKUP_DB:-true}" == "false" ]]; then
+  echo "-- Didadi PostgreSQL Dump ${TIMESTAMP} (DB backup skipped)" | gzip -c > "${STAGING_DIR}/postgres-dump.sql.gz"
+elif command -v docker >/dev/null 2>&1 && docker compose -f "${COMPOSE_FILE}" ps postgres >/dev/null 2>&1; then
   docker compose -f "${COMPOSE_FILE}" exec -T postgres pg_dump -U "${PG_USER}" -d "${PG_DB}" --clean --if-exists | gzip -c > "${STAGING_DIR}/postgres-dump.sql.gz"
 elif command -v pg_dump >/dev/null 2>&1 && [[ -n "${DATABASE_URL:-}" ]]; then
   pg_dump "${DATABASE_URL}" --clean --if-exists | gzip -c > "${STAGING_DIR}/postgres-dump.sql.gz"

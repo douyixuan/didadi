@@ -34,6 +34,9 @@ describe('Docker Backup and Restore Automation (closes #193, #81)', () => {
     const { stdout } = await execFileAsync(backupScript, [], {
       env: {
         ...process.env,
+        DATABASE_URL: '',
+        BACKUP_DB: 'false',
+        RESTORE_DB: 'false',
         BACKUP_DIR: backupDir,
         DIDADI_DATA_DIR: gitDataDir,
         POSTGRES_USER: 'testuser',
@@ -74,6 +77,9 @@ describe('Docker Backup and Restore Automation (closes #193, #81)', () => {
     const { stdout } = await execFileAsync(backupScript, [], {
       env: {
         ...process.env,
+        DATABASE_URL: '',
+        BACKUP_DB: 'false',
+        RESTORE_DB: 'false',
         BACKUP_DIR: backupDir,
         DIDADI_DATA_DIR: gitDataDir,
       },
@@ -89,6 +95,9 @@ describe('Docker Backup and Restore Automation (closes #193, #81)', () => {
     const restoreRes = await execFileAsync(restoreScript, [archivePath], {
       env: {
         ...process.env,
+        DATABASE_URL: '',
+        BACKUP_DB: 'false',
+        RESTORE_DB: 'false',
         DIDADI_DATA_DIR: restoreTargetDir,
       },
     });
@@ -106,6 +115,9 @@ describe('Docker Backup and Restore Automation (closes #193, #81)', () => {
     const { stdout } = await execFileAsync(backupScript, [], {
       env: {
         ...process.env,
+        DATABASE_URL: '',
+        BACKUP_DB: 'false',
+        RESTORE_DB: 'false',
         BACKUP_DIR: backupDir,
         DIDADI_DATA_DIR: gitDataDir,
       },
@@ -130,7 +142,13 @@ describe('Docker Backup and Restore Automation (closes #193, #81)', () => {
     let errorCaught: { code?: number; stderr?: string } | null = null;
     try {
       await execFileAsync(restoreScript, [tamperedPath], {
-        env: { ...process.env, DIDADI_DATA_DIR: gitDataDir },
+        env: {
+          ...process.env,
+          DATABASE_URL: '',
+          BACKUP_DB: 'false',
+          RESTORE_DB: 'false',
+          DIDADI_DATA_DIR: gitDataDir,
+        },
       });
     } catch (err) {
       errorCaught = err as { code?: number; stderr?: string };

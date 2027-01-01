@@ -66,7 +66,9 @@ echo "    Git data: ${ACTUAL_GIT_SHA}"
 
 # 2. Database Restore
 echo "==> [Didadi Restore] Restoring PostgreSQL database..."
-if command -v docker >/dev/null 2>&1 && docker compose -f "${COMPOSE_FILE}" ps postgres >/dev/null 2>&1; then
+if [[ "${RESTORE_DB:-true}" == "false" ]]; then
+  echo "Notice: Skipping database restore (RESTORE_DB=false)."
+elif command -v docker >/dev/null 2>&1 && docker compose -f "${COMPOSE_FILE}" ps postgres >/dev/null 2>&1; then
   gunzip -c "${DB_FILE}" | docker compose -f "${COMPOSE_FILE}" exec -T postgres psql -U "${PG_USER}" -d "${PG_DB}" -q
 elif command -v psql >/dev/null 2>&1 && [[ -n "${DATABASE_URL:-}" ]]; then
   gunzip -c "${DB_FILE}" | psql "${DATABASE_URL}" -q
