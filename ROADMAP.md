@@ -39,7 +39,7 @@ Didadi evolves in focused, verifiable milestones. Every feature must connect to 
 ## Phase 4 — Self-Hosted Production & Ecosystem
 *Hardening, real-time collaboration, and bridges.*
 
-- [ ] One-command Docker Compose deployment, upgrade runbooks & consistent DB + Git backup/restore
+- [x] One-command Docker Compose deployment, upgrade runbooks & consistent DB + Git backup/restore
 - [x] Threat model, audit log explorer, token rotation & rate limiting
 - [ ] Optional CRDT hot layer (Yjs) for live multi-cursor document editing with explicit Git checkpoints
 - [ ] Optional protocol bridges (Matrix, Slack, Webhook) without polluting the core domain model
