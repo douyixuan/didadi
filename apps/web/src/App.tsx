@@ -22,6 +22,7 @@ import {
   Search,
   Send,
   Shield,
+  Webhook,
   X,
 } from 'lucide-react';
 
@@ -53,6 +54,7 @@ import { clearDraft, loadDraft, saveDraft, type DocumentDraft } from './drafts.j
 import { computeLineDiff, type DiffLine } from './diff.js';
 import { SearchDialog } from './components/SearchDialog.js';
 import { AuditLogDialog } from './components/AuditLogDialog.js';
+import { WebhooksDialog } from './components/WebhooksDialog.js';
 
 
 export function App() {
@@ -113,6 +115,7 @@ export function App() {
   const [mobileTab, setMobileTab] = useState<'room' | 'document'>('room');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isAuditLogOpen, setIsAuditLogOpen] = useState(false);
+  const [isWebhooksOpen, setIsWebhooksOpen] = useState(false);
 
 
   useEffect(() => {
@@ -902,6 +905,16 @@ export function App() {
           >
             <Shield className="h-3.5 w-3.5 text-slate-400" />
             <span className="hidden sm:inline">Audit Log</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsWebhooksOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-300 hover:border-slate-500 hover:text-white transition"
+            title="Manage outbound webhooks"
+            aria-label="Manage outbound webhooks"
+          >
+            <Webhook className="h-3.5 w-3.5 text-slate-400" />
+            <span className="hidden sm:inline">Webhooks</span>
           </button>
         </div>
 
@@ -2198,6 +2211,13 @@ export function App() {
       <AuditLogDialog
         isOpen={isAuditLogOpen}
         onClose={() => setIsAuditLogOpen(false)}
+        workspaceId={activeWs?.id}
+      />
+
+      {/* Outbound Webhooks Modal */}
+      <WebhooksDialog
+        isOpen={isWebhooksOpen}
+        onClose={() => setIsWebhooksOpen(false)}
         workspaceId={activeWs?.id}
       />
     </div>

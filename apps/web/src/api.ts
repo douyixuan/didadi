@@ -3,8 +3,8 @@ import type {
   Attachment,
   AuditEvent,
   AuditQuery,
+  CreateWebhookSubscriptionInput,
   DocumentComment,
-
   DocumentProposal,
   DocumentRevision,
   DocumentSnapshot,
@@ -19,6 +19,7 @@ import type {
   SearchScope,
   Task,
   User,
+  WebhookSubscription,
   Workspace,
 } from '@didadi/protocol';
 import {
@@ -383,6 +384,34 @@ export const api = {
     const qs = params.toString() ? `?${params.toString()}` : '';
     return req<{ events: AuditEvent[] }>(`/api/v1/workspaces/${wsId}/audit${qs}`);
   },
+
+  listWebhooks: (wsId: string) =>
+    isGuestMode()
+      ? guestApi.listWebhooks(wsId)
+      : req<{ webhooks: WebhookSubscription[] }>(`/api/v1/workspaces/${wsId}/webhooks`),
+
+  createWebhook: (wsId: string, input: CreateWebhookSubscriptionInput) =>
+    isGuestMode()
+      ? guestApi.createWebhook(wsId, input)
+      : req<{ webhook: WebhookSubscription }>(`/api/v1/workspaces/${wsId}/webhooks`, {
+          method: 'POST',
+          body: input,
+        }),
+
+  deleteWebhook: (wsId: string, webhookId: string) =>
+    isGuestMode()
+      ? guestApi.deleteWebhook(wsId, webhookId)
+      : req<{ ok: true }>(`/api/v1/workspaces/${wsId}/webhooks/${webhookId}`, {
+          method: 'DELETE',
+        }),
+
+  testWebhook: (wsId: string, webhookId: string) =>
+    isGuestMode()
+      ? guestApi.testWebhook(wsId, webhookId)
+      : req<{ ok: boolean; status: number; error?: string }>(
+          `/api/v1/workspaces/${wsId}/webhooks/${webhookId}/test`,
+          { method: 'POST', body: {} },
+        ),
 };
 
 
